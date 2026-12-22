@@ -1,0 +1,81 @@
+"""End-to-end checks for the three steps.  Run:  .venv/bin/python -m pytest -q"""
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from climbbeta.holds import detect_holds  # noqa: E402
+from climbbeta.next_move import recommend  # noqa: E402
+from climbbeta.pose import estimate_pose  # noqa: E402
+
+SETS = sorted(p.name for p in (ROOT / "examples").iterdir() if p.is_dir())
+
+
+@pytest.fixture(scope="module")
+def results():
+    out = {}
+    for s in SETS:
+        wall = cv2.imread(str(ROOT / "examples" / s / "wall.jpg"))
+        climber = cv2.imread(str(ROOT / "examples" / s / "climber-1.jpg"))
+        out[s] = (wall, climber, detect_holds(wall), estimate_pose(climber))
+    return out
+
+
+@pytest.mark.parametrize("s", SETS)
+def test_holds_found(results, s):
+    wall, _, holds, _ = results[s]
+    assert len(holds["rocks"]) >= 20
+    assert holds["image_width"] == wall.shape[1]
+    for r in holds["rocks"]:
+        cx, cy, w, h = r["bbox"]
+        assert 0 <= cx <= wall.shape[1] and 0 <= cy <= wall.shape[0]
+        assert r["track"] in {t["track"] for t in holds["tracks"]}
+    # boxes by default, like the original Lambda
+    assert all(r["outline"] is None for r in holds["rocks"])
+
+
+@pytest.mark.parametrize("s", SETS)
+def test_climber_found(results, s):
+    _, climber, _, pose = results[s]
+    assert len(pose["people"]) == 1
+    p = pose["people"][0]
+    assert p["visible"] >= 10
+    assert len(p["poses"]) == 17
+
+
+@pytest.mark.parametrize("s", SETS)
+def test_next_move(results, s):
+    _, climber, holds, pose = results[s]
+    rec = recommend(pose["people"][0]["poses"], holds, None,
+                    pose_size=(climber.shape[1], climber.shape[0]))
+    assert rec["best"] is not None, rec.get("message")
+    ids = {r["id"] for r in holds["rocks"]}
+    assert rec["best"]["to"] in ids and rec["best"]["from"] in ids
+    scores = [c["score"] for c in rec["candidates"]]
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_next_move_handles_missing_limbs():
+    """A hidden wrist ([0, 0]) must not hang or crash - the Lambda version could loop forever."""
+    holds = {"image_width": 1000, "image_height": 1000, "track_chosen": 0, "tracks": [],
+             "rocks": [{"id": i, "bbox": [x, y, 40, 40], "track": 0, "colour": [255, 0, 0]}
+                       for i, (x, y) in enumerate([(400, 300), (600, 300), (420, 700), (580, 700), (500, 150)])]}
+    poses = np.zeros((17, 2))
+    poses[5], poses[6] = (450, 400), (550, 400)    # shoulders
+    poses[11], poses[12] = (460, 550), (540, 550)  # hips
+    poses[3], poses[4] = (480, 330), (520, 330)    # ears
+    poses[10] = (600, 300)                          # right wrist; left wrist hidden
+    poses[15], poses[16] = (420, 700), (580, 700)   # ankles
+    rec = recommend(poses.tolist(), holds, 0)
+    assert "message" in rec
+
+
+def test_no_climber_is_graceful():
+    holds = {"image_width": 100, "image_height": 100, "track_chosen": 0, "tracks": [], "rocks": []}
+    rec = recommend(np.zeros((17, 2)).tolist(), holds, 0)
+    assert rec["best"] is None

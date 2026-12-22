@@ -1,0 +1,218 @@
+"""Rock Climb Beta - local server.
+
+    .venv/bin/python server.py        # then open http://localhost:8000
+
+Serves the web page and runs all three models locally:
+  POST /api/holds      step 1  wall photo   -> holds + routes
+  POST /api/pose       step 2  climber photo -> 17 keypoints
+  POST /api/next-move  step 3  holds + pose  -> ranked next moves
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import warnings
+from functools import lru_cache
+from pathlib import Path
+
+import cv2
+import numpy as np
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+
+from climbbeta import EXAMPLES_DIR, ROOT
+from climbbeta.holds import detect_holds
+from climbbeta.next_move import recommend
+from climbbeta.pose import estimate_pose
+
+warnings.filterwarnings("ignore")
+log = logging.getLogger("climbbeta")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+
+MAX_SIDE = 1920  # uploads are downscaled to this before inference
+WEB_DIR = ROOT / "web"
+
+# Display names + blurbs for the example sets (folder name -> info).
+EXAMPLE_INFO = {
+    "willtopia-volume": ("Willtopia wall", "Vertical wall with a big yellow volume"),
+    "yellow-slab": ("Yellow slab", "Grey slab with a yellow route"),
+    "blue-triangles-front": ("Blue triangles (front)", "Steep wall with blue triangle volumes"),
+    "blue-triangles-side": ("Blue triangles (side)", "Same wall, second climb and angle"),
+    "autobelay": ("Auto-belay", "Tall auto-belay lane, frames from a video"),
+}
+
+app = FastAPI(title="Rock Climb Beta")
+
+
+# --------------------------------------------------------------------------
+# helpers
+# --------------------------------------------------------------------------
+
+def _limit(img: np.ndarray) -> np.ndarray:
+    h, w = img.shape[:2]
+    s = MAX_SIDE / max(h, w)
+    if s < 1:
+        img = cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
+    return img
+
+
+def _decode(data: bytes) -> np.ndarray:
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise HTTPException(400, "Could not read that image.")
+    return _limit(img)
+
+
+def _example_path(rel: str) -> Path:
+    p = (EXAMPLES_DIR / rel).resolve()
+    if EXAMPLES_DIR.resolve() not in p.parents or not p.is_file():
+        raise HTTPException(404, f"No example image {rel!r}")
+    return p
+
+
+@lru_cache(maxsize=64)
+def _example_image(rel: str) -> np.ndarray:
+    return _limit(cv2.imread(str(_example_path(rel))))
+
+
+_cache: dict[tuple, dict] = {}
+_cache_lock = threading.Lock()
+
+
+def _cached(key: tuple, fn):
+    with _cache_lock:
+        if key in _cache:
+            return _cache[key]
+    val = fn()
+    with _cache_lock:
+        _cache[key] = val
+    return val
+
+
+async def _load_image(file: UploadFile | None, example: str | None) -> tuple[np.ndarray, str | None]:
+    if file is not None and file.filename:
+        return _decode(await file.read()), None
+    if example:
+        return _example_image(example), example
+    raise HTTPException(400, "Send an image file or an example path.")
+
+
+# --------------------------------------------------------------------------
+# API
+# --------------------------------------------------------------------------
+
+@app.get("/api/examples")
+def list_examples():
+    sets = []
+    for d in sorted(p for p in EXAMPLES_DIR.iterdir() if p.is_dir()):
+        wall = d / "wall.jpg"
+        climbers = sorted(d.glob("climber-*.jpg"))
+        if not wall.exists() or not climbers:
+            continue
+        name, blurb = EXAMPLE_INFO.get(d.name, (d.name.replace("-", " ").title(), ""))
+        sets.append({
+            "id": d.name,
+            "name": name,
+            "blurb": blurb,
+            "wall": f"{d.name}/wall.jpg",
+            "climbers": [f"{d.name}/{c.name}" for c in climbers],
+        })
+    order = list(EXAMPLE_INFO)
+    sets.sort(key=lambda s: order.index(s["id"]) if s["id"] in order else 99)
+    return sets
+
+
+@app.post("/api/holds")
+async def api_holds(file: UploadFile | None = File(None), example: str | None = Form(None),
+                    num_tracks: int = Form(6), conf: float = Form(0.25),
+                    outlines: bool = Form(False)):
+    img, ex = await _load_image(file, example)
+    num_tracks = int(np.clip(num_tracks, 1, 12))
+    conf = float(np.clip(conf, 0.05, 0.9))
+    t = time.perf_counter()
+    run = lambda: detect_holds(img, num_tracks=num_tracks, conf=conf, outlines=outlines)
+    res = await run_in_threadpool(_cached, ("holds", ex, num_tracks, round(conf, 3), outlines), run) if ex \
+        else await run_in_threadpool(run)
+    return {**res, "ms": round((time.perf_counter() - t) * 1000)}
+
+
+@app.post("/api/pose")
+async def api_pose(file: UploadFile | None = File(None), example: str | None = Form(None),
+                   model: str = Form("w48")):
+    if model not in ("w48", "w32"):
+        raise HTTPException(400, "model must be w48 or w32")
+    img, ex = await _load_image(file, example)
+    t = time.perf_counter()
+    run = lambda: estimate_pose(img, model=model)
+    res = await run_in_threadpool(_cached, ("pose", ex, model), run) if ex else await run_in_threadpool(run)
+    return {**res, "ms": round((time.perf_counter() - t) * 1000)}
+
+
+@app.post("/api/next-move")
+async def api_next_move(payload: dict):
+    try:
+        holds = payload["holds"]
+        poses = payload["poses"]
+    except KeyError as e:
+        raise HTTPException(400, f"missing {e}")
+    track = payload.get("track")
+    size = payload.get("pose_size")
+    t = time.perf_counter()
+    res = await run_in_threadpool(recommend, poses, holds, track, int(payload.get("top_k", 6)),
+                                  tuple(size) if size else None)
+    return {**res, "ms": round((time.perf_counter() - t) * 1000)}
+
+
+# --------------------------------------------------------------------------
+# Static files + warm-up
+# --------------------------------------------------------------------------
+
+app.mount("/examples", StaticFiles(directory=EXAMPLES_DIR), name="examples")
+app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(WEB_DIR / "index.html")
+
+
+@app.get("/api/health")
+def health():
+    return JSONResponse({"ok": True})
+
+
+def _warm_up():
+    """Load every model and pre-compute the example results so the page is snappy."""
+    t = time.perf_counter()
+    try:
+        for s in list_examples():
+            img = _example_image(s["wall"])
+            _cached(("holds", s["wall"], 6, 0.25, False), lambda: detect_holds(img))
+            for c in s["climbers"]:
+                cimg = _example_image(c)
+                _cached(("pose", c, "w48"), lambda: estimate_pose(cimg, model="w48"))
+        estimate_pose(np.zeros((480, 640, 3), np.uint8), model="w32")
+        log.info("warm-up done in %.1fs", time.perf_counter() - t)
+    except Exception:
+        log.exception("warm-up failed")
+
+
+@app.on_event("startup")
+async def _startup():
+    threading.Thread(target=_warm_up, daemon=True).start()
+
+
+if __name__ == "__main__":
+    import argparse
+
+    import uvicorn
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8000)
+    a = ap.parse_args()
+    print(f"\n  Rock Climb Beta -> http://localhost:{a.port}\n")
+    uvicorn.run(app, host=a.host, port=a.port, log_level="warning")

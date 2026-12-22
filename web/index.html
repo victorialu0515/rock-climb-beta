@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rock Climb Beta</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="eyebrow">Rock Climb Beta</p>
+    <h1>From a photo of the wall to your next move.</h1>
+    <p class="lede">Three models in a row. First find every hold on the wall, then find the climber's body,
+      then score every hold they could reach and suggest the best next move.</p>
+
+    <ol class="overview">
+      <li>
+        <span class="num">1</span>
+        <h3>Find the holds</h3>
+        <p>A YOLO detector trained on climbing holds boxes every hold in a photo of the empty wall.
+          Each hold's colour is sampled and holds are grouped into routes by colour.</p>
+        <code>rockDetectionLambda</code>
+      </li>
+      <li>
+        <span class="num">2</span>
+        <h3>Find the climber</h3>
+        <p>YOLOv6 locates the climber, then HRNet places 17 body keypoints: wrists, ankles,
+          hips, shoulders and so on.</p>
+        <code>HRNET</code>
+      </li>
+      <li>
+        <span class="num">3</span>
+        <h3>Score the next move</h3>
+        <p>Each hand and foot is matched to the hold it's on. Every reachable hold on the route is
+          turned into features and scored by a trained model, and the top score wins.</p>
+        <code>poseScore</code>
+      </li>
+    </ol>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- ============ example picker ============ -->
+  <section class="picker">
+    <div class="section-head">
+      <h2>Pick a wall</h2>
+      <p>Each example is a set: a photo of the empty wall for step 1, then photos of a climber on that
+        wall for steps 2 and 3.</p>
+    </div>
+    <div id="sets" class="sets"></div>
+  </section>
+
+  <!-- ============ step 1 ============ -->
+  <section class="step" id="step1">
+    <div class="step-side">
+      <div class="step-label"><span class="num">1</span> Find the holds</div>
+      <p class="hint">Photo of the <b>empty wall</b>. The climber would block holds, so we detect
+        them before anyone gets on.</p>
+
+      <div class="source">
+        <div id="wallThumbs" class="thumbs"></div>
+        <label class="upload">
+          <input type="file" accept="image/*" id="wallUpload"> Upload your own wall photo
+        </label>
+      </div>
+
+      <div class="controls">
+        <label>Routes (colour groups) <output id="tracksOut">6</output>
+          <input type="range" id="tracks" min="2" max="10" value="6">
+        </label>
+        <label>Detection confidence <output id="confOut">0.25</output>
+          <input type="range" id="conf" min="0.05" max="0.6" step="0.05" value="0.25">
+        </label>
+        <label class="check"><input type="checkbox" id="showIds"> Show hold numbers</label>
+        <label class="check"><input type="checkbox" id="outlines"> Trace outlines (experimental)</label>
+      </div>
+
+      <div class="stats" id="holdStats"></div>
+      <div class="legend" id="trackLegend"></div>
+    </div>
+    <figure class="stage" id="stage1">
+      <div class="frame"><img alt="Wall"><svg class="overlay"></svg></div>
+      <div class="busy">Detecting holds…</div>
+    </figure>
+  </section>
+
+  <!-- ============ step 2 ============ -->
+  <section class="step" id="step2">
+    <div class="step-side">
+      <div class="step-label"><span class="num">2</span> Find the climber</div>
+      <p class="hint">The <b>same wall with a climber on it</b>, shot from the same spot. HRNet finds
+        their joints.</p>
+
+      <div class="source">
+        <div id="climberThumbs" class="thumbs"></div>
+        <label class="upload">
+          <input type="file" accept="image/*" id="climberUpload"> Upload your own climber photo
+        </label>
+      </div>
+
+      <div class="controls">
+        <label>Pose model
+          <select id="poseModel">
+            <option value="w48">HRNet-W48 384×288 (accurate)</option>
+            <option value="w32">HRNet-W32 256×192 (fast)</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="showBox" checked> Show person box</label>
+        <label class="check"><input type="checkbox" id="showWallHolds"> Overlay holds from step 1</label>
+      </div>
+
+      <div class="stats" id="poseStats"></div>
+      <ul class="kp-list" id="kpList"></ul>
+    </div>
+    <figure class="stage" id="stage2">
+      <div class="frame"><img alt="Climber"><svg class="overlay"></svg></div>
+      <div class="busy">Estimating pose…</div>
+    </figure>
+  </section>
+
+  <!-- ============ step 3 ============ -->
+  <section class="step" id="step3">
+    <div class="step-side">
+      <div class="step-label"><span class="num">3</span> Score the next move</div>
+      <p class="hint">Holds from step 1 plus the body from step 2. Pick the route being climbed,
+        or let it work out the route from where the hands and feet are.</p>
+
+      <div class="controls">
+        <label>Route</label>
+        <div id="routeChips" class="chips"></div>
+      </div>
+
+      <div class="verdict" id="verdict"></div>
+      <ol class="moves" id="moves"></ol>
+      <p class="fine">Scores come from the Ridge model in <code>poseScore</code>. It was trained on a
+        heuristic target (reward upward progress, prefer reaching about one body-length), not on
+        hand-labelled moves, so treat these as suggestions.</p>
+    </div>
+    <figure class="stage" id="stage3">
+      <div class="frame"><img alt="Next move"><svg class="overlay"></svg></div>
+      <div class="busy">Scoring moves…</div>
+    </figure>
+  </section>
+
+</main>
+
+<footer class="wrap foot">
+  <p>Runs locally. Models: <code>models/rock_detector.pt</code> (YOLO hold detector),
+    <code>models/person_detector_yolov6s.onnx</code>, <code>models/hrnet_coco_*.onnx</code>,
+    <code>models/pose_score.joblib</code>.</p>
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

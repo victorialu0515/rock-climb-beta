@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+# Big ONNX models (HRNet is 114-254 MB, over GitHub's 100 MB limit). Get them with scripts/setup_models.sh
+models/*.onnx
+data/
+runs/
+archive/
