@@ -9,7 +9,10 @@ Serves the web page and runs all three models locally:
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
+import sys
 import threading
 import time
 import warnings
@@ -192,6 +195,38 @@ def health():
     return JSONResponse({"ok": True})
 
 
+@app.post("/events")
+def scheduled_ping():
+    """Non-HTTP Lambda events (the every-5-minutes keep-warm schedule) arrive here via the
+    Lambda Web Adapter: keep this container's models loaded."""
+    return warm()
+
+
+@app.get("/api/warm")
+def warm():
+    """Load every model now (the page calls this when someone opens "Your photos").
+
+    On a serverless cold start this takes several seconds; doing it while they pick
+    photos keeps their first upload fast.
+    """
+    from climbbeta import move_model
+
+    global _warmed
+    t = time.perf_counter()
+    if not _warmed:
+        # Run one real photo through each model: on Lambda the image's code is fetched lazily,
+        # so the first inference (not just loading the weights) is the slow part.
+        s = list_examples()[0]
+        detect_holds(_example_image(s["wall"]))
+        estimate_pose(_example_image(s["climbers"][0]), model="w48")
+        move_model.get_bundle()
+        _warmed = True
+    return {"ok": True, "ms": round((time.perf_counter() - t) * 1000)}
+
+
+_warmed = False
+
+
 def _warm_up():
     """Load every model and pre-compute the example results so the page is snappy."""
     t = time.perf_counter()
@@ -207,9 +242,37 @@ def _warm_up():
         log.exception("warm-up failed")
 
 
+def _load_precomputed() -> int:
+    """Seed the cache from examples/results.json (scripts/precompute_examples.py) if it's current."""
+    path = EXAMPLES_DIR / "results.json"
+    if not path.exists():
+        return 0
+    try:
+        sys.path.insert(0, str(Path(__file__).parent / "scripts"))
+        from precompute_examples import fingerprint
+        data = json.loads(path.read_text())
+        if data.get("fingerprint") != fingerprint():
+            log.warning("examples/results.json is out of date; run scripts/precompute_examples.py")
+            return 0
+    except Exception:
+        log.exception("couldn't read examples/results.json")
+        return 0
+    with _cache_lock:
+        for wall, res in data["holds"].items():
+            _cache[("holds", wall, None, False)] = res
+        for climber, res in data["pose"].items():
+            _cache[("pose", climber, "w48")] = res
+    return len(data["holds"]) + len(data["pose"])
+
+
 @app.on_event("startup")
 async def _startup():
-    threading.Thread(target=_warm_up, daemon=True).start()
+    n = _load_precomputed()
+    log.info("loaded %d precomputed example results", n)
+    # On AWS Lambda the CPU is frozen between requests, so a background warm-up would only
+    # slow cold starts down; locally it pre-loads the models for snappy uploads.
+    if not os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+        threading.Thread(target=_warm_up, daemon=True).start()
 
 
 if __name__ == "__main__":

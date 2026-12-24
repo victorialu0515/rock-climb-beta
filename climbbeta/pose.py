@@ -31,9 +31,10 @@ SKELETON = [[15, 13], [13, 11], [16, 14], [14, 12], [11, 12],
             [8, 10], [1, 2], [0, 1], [0, 2], [1, 3], [2, 4],
             [3, 5], [4, 6]]
 
+PERSON_MODEL = "person_detector_yolov6s.onnx"
 HRNET_MODELS = {
     "w48": "hrnet_coco_w48_384x288.onnx",   # the model the HRNET Lambda used
-    "w32": "hrnet_coco_w32_256x192.onnx",   # ~2x faster, used for the live feed
+    "w32": "hrnet_coco_w32_256x192.onnx",   # ~2x faster, less accurate (not in the Docker image)
 }
 
 _sessions: dict[str, ort.InferenceSession] = {}
@@ -74,7 +75,7 @@ def _nms(boxes: np.ndarray, scores: np.ndarray, iou_thres: float) -> list[int]:
 
 def detect_people(image: np.ndarray, conf: float = 0.4, iou: float = 0.5):
     """Return [(x1, y1, x2, y2, score), ...] for each person, best first."""
-    sess = _session("person_detector_yolov6s.onnx")
+    sess = _session(PERSON_MODEL)
     inp = sess.get_inputs()[0]
     in_h, in_w = inp.shape[2], inp.shape[3]
     h, w = image.shape[:2]

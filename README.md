@@ -1,6 +1,8 @@
 # Rock Climb Beta
 
-From a photo of a climbing wall to a suggested next move. Three models run in a row, all locally:
+**Live at [rockclimbbeta.ca](https://rockclimbbeta.ca)** (AWS Lambda + CloudFront, see [deploy/README.md](deploy/README.md)).
+
+From a photo of a climbing wall to a suggested next move. Three models run in a row:
 
 | Step | What it does | Model | Came from |
 |---|---|---|---|

@@ -112,13 +112,41 @@ function drawSkeleton(svg, person, u, opacity = 1) {
     stroke: "#000", "stroke-width": 1.5 * u }, g));
 }
 
+/** Downscale a photo to at most 1920 px (what the server uses anyway) so uploads stay small. */
+async function shrink(file, maxSide = 1920) {
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    if (k === 1 && file.size < 4e6) return file;
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise(res => c.toBlob(b => res(b || file), "image/jpeg", 0.9));
+  } catch {
+    return file;  // e.g. a format the browser can't decode: let the server try
+  }
+}
+
+// Hosted on a serverless function, the first upload after a quiet spell has to load the
+// models. Start that as soon as someone opens "Your photos", while they pick their photos.
+let warming = null;
+function warmUp() { warming ??= fetch("/api/warm").catch(() => {}); }
+
 async function postImage(url, src, extra = {}) {
   const fd = new FormData();
-  if (src.file) fd.append("file", src.file); else fd.append("example", src.example);
+  if (src.file) {
+    src.small ??= await shrink(src.file);
+    fd.append("file", src.small, "photo.jpg");
+  } else fd.append("example", src.example);
   for (const [k, v] of Object.entries(extra)) fd.append(k, v);
-  const r = await fetch(url, { method: "POST", body: fd });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
-  return r.json();
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(url, { method: "POST", body: fd }).catch(() => null);
+    // a cold server can time out once while it loads the models: try again
+    if ((!r || r.status >= 502) && attempt === 0) continue;
+    if (!r) throw new Error("Couldn't reach the server");
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    return r.json();
+  }
 }
 
 /* ------------------------------------------------------------ choosing */
@@ -140,7 +168,7 @@ async function loadSets() {
   up.className = "set upload";
   up.dataset.id = "own";
   up.innerHTML = `<span class="pic">+</span><span class="name">Your photos</span>`;
-  up.onclick = () => { $("#own").hidden = !$("#own").hidden; };
+  up.onclick = () => { $("#own").hidden = !$("#own").hidden; warmUp(); };
   box.appendChild(up);
   if (state.sets.length) chooseSet(state.sets[0].id);
 }
@@ -222,12 +250,16 @@ async function run({ keepHolds = false } = {}) {
   $("#caption").textContent = "";
   renderAnswer();
   try {
-    const [holds, pose] = await Promise.all([
-      keepHolds && state.holds ? state.holds : postImage("/api/holds", state.wall),
-      postImage("/api/pose", state.climber),
-    ]);
+    const getHolds = () => keepHolds && state.holds ? state.holds : postImage("/api/holds", state.wall);
+    const getPose = () => postImage("/api/pose", state.climber);
+    // Examples are precomputed, so ask for both at once. Uploads run one after the other so
+    // both land on the same warm server instead of waking a second one up from cold.
+    const uploaded = state.wall.file || state.climber.file;
+    const holds = uploaded ? await getHolds() : null;
+    if (uploaded) busy(true, "Finding the climber…");
+    const [h, pose] = uploaded ? [holds, await getPose()] : await Promise.all([getHolds(), getPose()]);
     if (my !== state.token) return;
-    state.holds = holds; state.pose = pose;
+    state.holds = h; state.pose = pose;
     await nextMove(my);
   } catch (e) {
     if (my === state.token) renderAnswer(e.message);

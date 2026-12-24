@@ -8,3 +8,7 @@ tests
 .DS_Store
 Dockerfile
 .dockerignore
+data
+runs
+training
+models/hrnet_coco_w32_256x192.onnx

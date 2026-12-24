@@ -1,15 +1,23 @@
-# Rock Climb Beta - container image for hosting (AWS App Runner, ECS/Fargate, or EC2).
+# Rock Climb Beta - container image. Runs anywhere Docker does, and on AWS Lambda
+# as-is: the Lambda Web Adapter extension turns Lambda invocations into plain HTTP
+# requests to the server (it does nothing outside Lambda). See deploy/README.md.
 #
 #   docker build --platform linux/amd64 -t rock-climb-beta .
 #   docker run -p 8000:8000 rock-climb-beta        # then open http://localhost:8000
 #
 # models/ must hold the ONNX files first (./scripts/setup_models.sh) - they are not in git.
+FROM public.ecr.aws/awsguru/aws-lambda-adapter:0.9.1 AS lambda-adapter
+
 FROM python:3.12-slim
+COPY --from=lambda-adapter /lambda-adapter /opt/extensions/lambda-adapter
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    YOLO_CONFIG_DIR=/tmp/ultralytics
+    YOLO_CONFIG_DIR=/tmp/ultralytics \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    AWS_LWA_PORT=8000 \
+    AWS_LWA_READINESS_CHECK_PATH=/api/health
 
 # ultralytics pulls in opencv-python, which needs these shared libs even headless.
 RUN apt-get update \
@@ -27,6 +35,7 @@ COPY climbbeta/ climbbeta/
 COPY web/ web/
 COPY examples/ examples/
 COPY models/ models/
+COPY scripts/precompute_examples.py scripts/
 COPY server.py .
 
 RUN useradd --create-home app && chown -R app /app
