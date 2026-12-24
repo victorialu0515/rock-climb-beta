@@ -35,8 +35,21 @@ def test_holds_found(results, s):
         cx, cy, w, h = r["bbox"]
         assert 0 <= cx <= wall.shape[1] and 0 <= cy <= wall.shape[0]
         assert r["track"] in {t["track"] for t in holds["tracks"]}
-    # boxes by default, like the original Lambda
-    assert all(r["outline"] is None for r in holds["rocks"])
+    if holds["model"] == "outlines":
+        # the segmentation model traces every hold, inside the image
+        assert sum(r["outline"] is not None for r in holds["rocks"]) >= 0.95 * len(holds["rocks"])
+        for r in holds["rocks"]:
+            for x, y in r["outline"] or []:
+                assert -1 <= x <= wall.shape[1] + 1 and -1 <= y <= wall.shape[0] + 1
+    else:
+        assert all(r["outline"] is None for r in holds["rocks"])
+
+
+def test_original_detector_still_available(results):
+    from climbbeta.holds import detect_holds
+    wall = results[SETS[0]][0]
+    boxes = detect_holds(wall, model="boxes")
+    assert boxes["model"] == "boxes" and len(boxes["rocks"]) >= 20
 
 
 @pytest.mark.parametrize("s", SETS)
@@ -79,3 +92,51 @@ def test_no_climber_is_graceful():
     holds = {"image_width": 100, "image_height": 100, "track_chosen": 0, "tracks": [], "rocks": []}
     rec = recommend(np.zeros((17, 2)).tolist(), holds, 0)
     assert rec["best"] is None
+
+
+def test_wrong_route_is_flagged_not_guessed():
+    """Holds far from every hand and foot: say so instead of inventing a move."""
+    poses = np.zeros((17, 2))
+    poses[5], poses[6] = (450, 400), (550, 400)    # shoulders
+    poses[11], poses[12] = (460, 550), (540, 550)  # hips
+    poses[3], poses[4] = (480, 330), (520, 330)    # ears
+    poses[9], poses[10] = (400, 300), (600, 300)   # wrists
+    poses[15], poses[16] = (420, 700), (580, 700)  # ankles
+    far = [(100, 100), (900, 100), (100, 950), (900, 950), (150, 500)]  # a route on the far edges
+    holds = {"image_width": 1000, "image_height": 1000, "track_chosen": 0, "tracks": [],
+             "rocks": [{"id": i, "bbox": [x, y, 40, 40], "track": 0, "colour": [255, 0, 0]}
+                       for i, (x, y) in enumerate(far)]}
+    rec = recommend(poses.tolist(), holds, 0)
+    assert rec.get("off_route") and rec["best"] is None
+    # the same body on holds right under its hands and feet is fine
+    near = [(400, 300), (600, 300), (420, 700), (580, 700), (500, 150), (650, 200)]
+    holds["rocks"] = [{"id": i, "bbox": [x, y, 40, 40], "track": 0, "colour": [255, 0, 0]}
+                      for i, (x, y) in enumerate(near)]
+    assert not recommend(poses.tolist(), holds, 0).get("off_route")
+
+
+def test_move_model_ranks_every_move():
+    """The trained next-move model ranks all (limb, hold) moves and its shares sum to 1."""
+    from types import SimpleNamespace as H
+    from climbbeta import move_model
+    if move_model.get_bundle() is None:
+        pytest.skip("models/next_move.joblib not trained")
+    holds = [H(id=i, x=x, y=y, size=8.0) for i, (x, y) in enumerate(
+        [(40, 150), (90, 150), (50, 20), (80, 25), (60, 200), (100, 190), (30, 80)])]
+    state = {"lh": holds[0], "rh": holds[1], "lf": holds[2], "rf": holds[3]}
+    ranked = move_model.rank(state, holds, 170.0)
+    assert len(ranked) == 4 * len(holds) - 4
+    assert abs(sum(m["p"] for m in ranked) - 1) < 1e-6
+    assert ranked[0]["p"] >= ranked[-1]["p"]
+
+
+@pytest.mark.parametrize("s", SETS)
+def test_likely_moves_in_app(results, s):
+    _, climber, holds, pose = results[s]
+    rec = recommend(pose["people"][0]["poses"], holds, None, top_k=3,
+                    pose_size=(climber.shape[1], climber.shape[0]))
+    if rec.get("off_route"):
+        return
+    ids = {r["id"] for r in holds["rocks"]}
+    assert 1 <= len(rec["likely"]) <= 3
+    assert all(m["to"] in ids and m["from"] in ids for m in rec["likely"])

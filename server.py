@@ -41,10 +41,19 @@ EXAMPLE_INFO = {
     "yellow-slab": ("Yellow slab", "Grey slab with a yellow route"),
     "blue-triangles-front": ("Blue triangles (front)", "Steep wall with blue triangle volumes"),
     "blue-triangles-side": ("Blue triangles (side)", "Same wall, second climb and angle"),
-    "autobelay": ("Auto-belay", "Tall auto-belay lane, frames from a video"),
+    "autobelay": ("Auto-belay", "Tall auto-belay lane"),
 }
 
 app = FastAPI(title="Rock Climb Beta")
+
+
+@app.middleware("http")
+async def _no_stale_page(request, call_next):
+    """Make the browser re-check the page and its JS/CSS, so edits show up on a normal reload."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 # --------------------------------------------------------------------------
@@ -127,14 +136,13 @@ def list_examples():
 
 @app.post("/api/holds")
 async def api_holds(file: UploadFile | None = File(None), example: str | None = Form(None),
-                    num_tracks: int = Form(6), conf: float = Form(0.25),
+                    conf: float | None = Form(None),
                     outlines: bool = Form(False)):
     img, ex = await _load_image(file, example)
-    num_tracks = int(np.clip(num_tracks, 1, 12))
-    conf = float(np.clip(conf, 0.05, 0.9))
+    conf = None if conf is None else float(np.clip(conf, 0.05, 0.9))
     t = time.perf_counter()
-    run = lambda: detect_holds(img, num_tracks=num_tracks, conf=conf, outlines=outlines)
-    res = await run_in_threadpool(_cached, ("holds", ex, num_tracks, round(conf, 3), outlines), run) if ex \
+    run = lambda: detect_holds(img, conf=conf, outlines=outlines)
+    res = await run_in_threadpool(_cached, ("holds", ex, conf, outlines), run) if ex \
         else await run_in_threadpool(run)
     return {**res, "ms": round((time.perf_counter() - t) * 1000)}
 
@@ -190,11 +198,10 @@ def _warm_up():
     try:
         for s in list_examples():
             img = _example_image(s["wall"])
-            _cached(("holds", s["wall"], 6, 0.25, False), lambda: detect_holds(img))
+            _cached(("holds", s["wall"], None, False), lambda: detect_holds(img))
             for c in s["climbers"]:
                 cimg = _example_image(c)
                 _cached(("pose", c, "w48"), lambda: estimate_pose(cimg, model="w48"))
-        estimate_pose(np.zeros((480, 640, 3), np.uint8), model="w32")
         log.info("warm-up done in %.1fs", time.perf_counter() - t)
     except Exception:
         log.exception("warm-up failed")

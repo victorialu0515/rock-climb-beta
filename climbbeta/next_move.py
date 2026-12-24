@@ -25,6 +25,8 @@ import numpy as np
 from . import MODELS_DIR
 
 LIMBS = ["left_hand", "right_hand", "left_foot", "right_foot"]
+# A hand or foot more than this many body-sizes from its matched hold is "not on it".
+OFF_ROUTE_DISTANCE = 0.35
 LIMB_LABELS = {"left_hand": "Left hand", "right_hand": "Right hand",
                "left_foot": "Left foot", "right_foot": "Right foot"}
 # COCO keypoint indices
@@ -194,6 +196,23 @@ def recommend(poses, holds: dict, track: int | None = None, top_k: int = 5,
         base["message"] = f"Couldn't place {', '.join(missing)} on a hold of this route. Try another route."
         return base
 
+    # If the matched holds are far from the visible hands and feet, the climber isn't on this
+    # route; scoring "moves" from holds they aren't touching would be nonsense.
+    far = []
+    for limb, kp in (("left_hand", L_WRIST), ("right_hand", R_WRIST), ("left_foot", L_ANKLE), ("right_foot", R_ANKLE)):
+        if _exists(poses[kp][0]):
+            r = by_id[on[limb]]
+            d = math.hypot(r["bbox"][0] - poses[kp][0], r["bbox"][1] - poses[kp][1]) / size
+            base.setdefault("limb_distance", {})[limb] = round(d, 3)
+            if d > OFF_ROUTE_DISTANCE:
+                far.append(LIMB_LABELS[limb].lower())
+    if len(far) >= 2:
+        base["off_route"] = True
+        base["far_limbs"] = far
+        base["message"] = (f"The climber's {' and '.join(far)} aren't near any hold of this route."
+                           if len(far) < 4 else "The climber's hands and feet aren't near any hold of this route.")
+        return base
+
     cur = {k: (int(by_id[v]["bbox"][0]), int(by_id[v]["bbox"][1])) for k, v in on.items()}
     cx = float((min(poses[L_SHOULDER][0], poses[R_SHOULDER][0]) + max(poses[L_HIP][0], poses[R_HIP][0])) / 2)
     cy = float((min(poses[L_SHOULDER][1], poses[R_SHOULDER][1]) + max(poses[L_HIP][1], poses[R_HIP][1])) / 2)
@@ -220,6 +239,31 @@ def recommend(poses, holds: dict, track: int | None = None, top_k: int = 5,
             rows.append(_features(cur, nxt, (cx, cy), size))
             meta.append({"limb": limb, "label": LIMB_LABELS[limb], "from": on[limb], "to": r["id"]})
 
+    # Every reachable hold per limb, unranked: what the page shows as "options".
+    base["options"] = {limb: [m["to"] for m in meta if m["limb"] == limb] for limb in LIMBS}
+    base["person_size"] = size
+
+    # Moves ranked by the model trained on real climbs (models/next_move.joblib).
+    from . import move_model
+    short = {"left_hand": "lh", "right_hand": "rh", "left_foot": "lf", "right_foot": "rf"}
+    state = {short[l]: move_model.hold_from_rock(by_id[on[l]]) for l in LIMBS}
+    ranked = move_model.rank(state, [move_model.hold_from_rock(r) for r in rocks], size)
+    long = {v: k for k, v in short.items()}
+    # Same limb to holds that touch (e.g. a hold and the screw-on next to it) is one choice, not two:
+    # merge their probability into the higher-ranked one so the top moves are genuinely different.
+    centre = {r["id"]: np.array(r["bbox"][:2], float) for r in rocks}
+    merged: list[dict] = []
+    for m in ranked:
+        twin = next((k for k in merged if k["limb"] == m["limb"]
+                     and np.linalg.norm(centre[k["to"]] - centre[m["to"]]) < 0.12 * size), None)
+        if twin:
+            twin["p"] += m["p"]
+        else:
+            merged.append(dict(m))
+    base["likely"] = [{"limb": long[m["limb"]], "label": LIMB_LABELS[long[m["limb"]]], "from": on[long[m["limb"]]],
+                       "to": m["to"], "p": m["p"]} for m in merged[:top_k]]
+    bundle = move_model.get_bundle()
+    base["likely_metrics"] = bundle["metrics"] if bundle else None
     if not rows:
         base["message"] = "No reachable holds on this route (maybe the climber is near the top)."
         return base
@@ -242,6 +286,10 @@ def recommend(poses, holds: dict, track: int | None = None, top_k: int = 5,
 
     base["candidates"] = cands
     base["best"] = cands[0]
+    # How clearly the best move beats the runner-up, as a share of the score range:
+    # 1 = only one option (or a runaway winner), near 0 = a coin flip.
+    base["margin"] = 1.0 if len(order) < 2 or hi == lo else (float(scores[order[0]] - scores[order[1]])) / (hi - lo)
+    base["runner_up"] = cands[1] if len(cands) > 1 else None
     base["person_size"] = size
     base["center"] = [cx, cy]
     base["num_candidates"] = len(rows)

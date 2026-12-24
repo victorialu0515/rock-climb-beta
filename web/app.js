@@ -1,7 +1,7 @@
 /* Rock Climb Beta - front end.
- * Talks to server.py: /api/holds, /api/pose and /api/next-move.
- * All overlays are SVG drawn in image pixel
- * coordinates, so they line up exactly with the photo at any display size.
+ * One stage, three views (holds / climber / next move), one answer.
+ * Talks to server.py: /api/examples, /api/holds, /api/pose, /api/next-move.
+ * Overlays are SVG in image-pixel coordinates, so they line up at any display size.
  */
 "use strict";
 
@@ -10,25 +10,30 @@ const SVGNS = "http://www.w3.org/2000/svg";
 
 const SKELETON = [[15, 13], [13, 11], [16, 14], [14, 12], [11, 12], [5, 11], [6, 12], [5, 6], [5, 7],
   [6, 8], [7, 9], [8, 10], [1, 2], [0, 1], [0, 2], [1, 3], [2, 4], [3, 5], [4, 6]];
-const KP_NAMES = ["nose", "left eye", "right eye", "left ear", "right ear", "left shoulder", "right shoulder",
-  "left elbow", "right elbow", "left wrist", "right wrist", "left hip", "right hip", "left knee",
-  "right knee", "left ankle", "right ankle"];
-// left side = warm, right side = cool, centre = white
 const KP_SIDE = i => (i === 0 ? "c" : (i % 2 ? "l" : "r"));
 const SIDE_COL = { l: "#ff8a3d", r: "#3dc5ff", c: "#ffffff" };
 const LIMB_SHORT = { left_hand: "LH", right_hand: "RH", left_foot: "LF", right_foot: "RF" };
+const ACCENT = "#ff5a1f";
+
+const CAPTIONS = {
+  holds: h => `${h.rocks.length} holds found on the empty wall and grouped into ${h.tracks.length} colours. ` +
+    "Tap one to pick your route.",
+  climber: p => p.people.length
+    ? `Climber found with ${p.people[0].visible} of 17 joints visible. Orange is their left side, blue their right.`
+    : "No climber found in this photo.",
+  move: () => "Badges show where each hand and foot is now (orange = left, blue = right). " +
+    "Numbered arrows are the most likely next moves; dashed holds are everything in reach.",
+};
 
 const state = {
-  sets: [],
-  set: null,
-  wall: null,       // {example} or {file, url}
-  climber: null,
-  holds: null,
-  pose: null,
-  rec: null,
-  route: null,      // null = auto
-  focusTrack: null, // legend highlight in step 1
-  hoverMove: null,
+  sets: [], set: null,
+  wall: null, climber: null,   // {example} or {file, url}
+  holds: null, pose: null, rec: null,
+  route: null,                 // null = picked automatically
+  view: "move",
+  focus: null,                 // limb hovered in the options list
+  focusMove: null,             // index of a hovered likely move
+  token: 0,
 };
 
 /* ------------------------------------------------------------------ utils */
@@ -53,8 +58,8 @@ function rgbToHsl(r, g, b) {
   return [h * 360, s, l];
 }
 
-/** Display colour for a route: the holds' real colour, made vivid enough to read on a photo. */
-function routeColor(rgb) {
+/** The route's real colour, made vivid enough to read on top of a photo. */
+function vivid(rgb) {
   let [h, s, l] = rgbToHsl(...rgb);
   if (s > 0.18) s = Math.max(s, 0.75);
   l = Math.min(Math.max(l, 0.45), 0.72);
@@ -62,58 +67,61 @@ function routeColor(rgb) {
 }
 const realColor = rgb => `rgb(${rgb.map(v => Math.round(v)).join(",")})`;
 
-function trackMap(holds) {
-  const m = {};
-  for (const t of holds?.tracks || []) m[t.track] = t;
-  return m;
-}
+const trackOf = (holds, t) => holds?.tracks.find(x => x.track === t);
+const unit = (w, h) => Math.max(w, h) / 900;   // about one screen pixel at normal size
+const srcUrl = s => (s.file ? s.url : `/examples/${s.example}`);
 
-function unit(w, h) { return Math.max(w, h) / 900; } // ~1 screen px at typical display size
-
-function holdShape(svg, r, attrs, sx = 1, sy = 1) {
+function holdShape(parent, r, attrs, sx = 1, sy = 1) {
   if (r.outline && r.outline.length >= 3) {
     const pts = r.outline.map(([x, y]) => `${(x * sx).toFixed(1)},${(y * sy).toFixed(1)}`).join(" ");
-    return el("polygon", { points: pts, ...attrs }, svg);
+    return el("polygon", { points: pts, ...attrs }, parent);
   }
   const [cx, cy, w, h] = r.bbox;
-  return el("rect", {
-    x: (cx - w / 2) * sx, y: (cy - h / 2) * sy, width: w * sx, height: h * sy,
-    rx: Math.min(w * sx, h * sy) * 0.25, ...attrs,
-  }, svg);
+  return el("rect", { x: (cx - w / 2) * sx, y: (cy - h / 2) * sy, width: w * sx, height: h * sy,
+    rx: Math.min(w * sx, h * sy) * 0.22, ...attrs }, parent);
 }
 
-function setStage(stageId, src) {
-  const stage = $(`#${stageId}`);
-  const img = $("img", stage);
-  return new Promise(res => {
-    if (img.getAttribute("src") === src && img.complete) return res(img);
-    img.onload = () => res(img);
-    img.src = src;
-  });
+function arrow(svg, x1, y1, x2, y2, { color, width, head, u }) {
+  const ang = Math.atan2(y2 - y1, x2 - x1);
+  const ex = x2 - Math.cos(ang) * head * 0.6, ey = y2 - Math.sin(ang) * head * 0.6;
+  el("line", { x1, y1, x2: ex, y2: ey, stroke: "rgba(0,0,0,.55)", "stroke-width": width + 3 * u, "stroke-linecap": "round" }, svg);
+  el("line", { x1, y1, x2: ex, y2: ey, stroke: color, "stroke-width": width, "stroke-linecap": "round" }, svg);
+  const p = (a, r) => `${x2 - Math.cos(ang + a) * r},${y2 - Math.sin(ang + a) * r}`;
+  el("polygon", { points: `${x2},${y2} ${p(0.45, head)} ${p(-0.45, head)}`, fill: color,
+    stroke: "rgba(0,0,0,.55)", "stroke-width": 1.5 * u }, svg);
 }
 
-function clearSvg(stageId, w, h) {
-  const svg = $(`#${stageId} svg`);
-  svg.innerHTML = "";
-  if (w && h) svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-  return svg;
+function badge(svg, x, y, text, u, { fill = "#18181b", color = "#fff", r = 12 } = {}) {
+  el("circle", { cx: x, cy: y, r: r * u, fill, stroke: "#fff", "stroke-width": 2 * u }, svg);
+  const t = el("text", { x, y, "font-size": r * 0.95 * u, "font-weight": 800, fill: color, "text-anchor": "middle",
+    "dominant-baseline": "central", "font-family": "ui-sans-serif, sans-serif" }, svg);
+  t.textContent = text;
 }
 
-function loading(stageId, on) { $(`#${stageId}`).classList.toggle("loading", on); }
+function drawSkeleton(svg, person, u, opacity = 1) {
+  const kp = person.keypoints;
+  const g = el("g", { opacity, "pointer-events": "none" }, svg);
+  for (const [a, b] of SKELETON) {
+    if (!kp[a] || !kp[b]) continue;
+    const side = KP_SIDE(a) === KP_SIDE(b) ? KP_SIDE(a) : "c";
+    const line = { x1: kp[a][0], y1: kp[a][1], x2: kp[b][0], y2: kp[b][1], "stroke-linecap": "round" };
+    el("line", { ...line, stroke: "rgba(0,0,0,.5)", "stroke-width": 7 * u }, g);
+    el("line", { ...line, stroke: SIDE_COL[side], "stroke-width": 3.5 * u }, g);
+  }
+  kp.forEach((k, i) => k && el("circle", { cx: k[0], cy: k[1], r: 5 * u, fill: SIDE_COL[KP_SIDE(i)],
+    stroke: "#000", "stroke-width": 1.5 * u }, g));
+}
 
 async function postImage(url, src, extra = {}) {
   const fd = new FormData();
-  if (src.file) fd.append("file", src.file);
-  else fd.append("example", src.example);
+  if (src.file) fd.append("file", src.file); else fd.append("example", src.example);
   for (const [k, v] of Object.entries(extra)) fd.append(k, v);
   const r = await fetch(url, { method: "POST", body: fd });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.json();
 }
 
-const srcUrl = s => (s.file ? s.url : `/examples/${s.example}`);
-
-/* ------------------------------------------------------------ examples UI */
+/* ------------------------------------------------------------ choosing */
 
 async function loadSets() {
   state.sets = await (await fetch("/api/examples")).json();
@@ -123,407 +131,363 @@ async function loadSets() {
     const b = document.createElement("button");
     b.className = "set";
     b.dataset.id = s.id;
-    b.innerHTML = `<img src="/examples/${s.wall}" alt=""><div><strong>${s.name}</strong><span>${s.blurb}</span></div>`;
+    b.title = s.blurb;
+    b.innerHTML = `<span class="pic"><img src="/examples/${s.climbers[0]}" alt=""></span><span class="name">${s.name}</span>`;
     b.onclick = () => chooseSet(s.id);
     box.appendChild(b);
   }
+  const up = document.createElement("button");
+  up.className = "set upload";
+  up.dataset.id = "own";
+  up.innerHTML = `<span class="pic">+</span><span class="name">Your photos</span>`;
+  up.onclick = () => { $("#own").hidden = !$("#own").hidden; };
+  box.appendChild(up);
   if (state.sets.length) chooseSet(state.sets[0].id);
+}
+
+function markActive(id) {
+  document.querySelectorAll(".set").forEach(b => b.classList.toggle("active", b.dataset.id === id));
 }
 
 function chooseSet(id) {
   state.set = state.sets.find(s => s.id === id);
-  document.querySelectorAll(".set").forEach(b => b.classList.toggle("active", b.dataset.id === id));
+  markActive(id);
+  $("#own").hidden = true;
+  state.wall = { example: state.set.wall };
+  state.climber = { example: state.set.climbers[0] };
   state.route = null;
-  renderWallThumbs();
-  renderClimberThumbs();
-  setWall({ example: state.set.wall });
-  setClimber({ example: state.set.climbers[0] });
+  renderClimbers();
+  run();
 }
 
-function thumb(src, active, onclick, uploaded = false) {
-  const b = document.createElement("button");
-  b.className = "thumb" + (active ? " active" : "") + (uploaded ? " uploaded" : "");
-  b.innerHTML = `<img src="${src}" alt="">`;
-  b.onclick = onclick;
-  return b;
-}
-
-function renderWallThumbs() {
-  const box = $("#wallThumbs");
+function renderClimbers() {
+  const box = $("#climbers");
   box.innerHTML = "";
-  // step 1 offers every set's wall; picking one switches the whole set
-  for (const s of state.sets) {
-    box.appendChild(thumb(`/examples/${s.wall}`, state.wall?.example === s.wall || (!state.wall && s === state.set),
-      () => chooseSet(s.id)));
-  }
-  if (state.wall?.file) box.appendChild(thumb(state.wall.url, true, () => {}, true));
-}
-
-function renderClimberThumbs() {
-  const box = $("#climberThumbs");
-  box.innerHTML = "";
-  // step 2 offers the climber photos that belong to the chosen wall
-  for (const c of state.set?.climbers || []) {
-    box.appendChild(thumb(`/examples/${c}`, state.climber?.example === c, () => setClimber({ example: c })));
-  }
-  if (state.climber?.file) box.appendChild(thumb(state.climber.url, true, () => {}, true));
-}
-
-/* ----------------------------------------------------------------- step 1 */
-
-async function setWall(src) {
-  state.wall = src;
-  renderWallThumbs();
-  await runHolds();
-}
-
-async function runHolds() {
-  const src = state.wall;
-  if (!src) return;
-  loading("stage1", true);
-  $("#holdStats").textContent = "";
-  await setStage("stage1", srcUrl(src));
-  try {
-    const holds = await postImage("/api/holds", src, { num_tracks: $("#tracks").value, conf: $("#conf").value, outlines: $("#outlines").checked });
-    if (state.wall !== src) return;
-    state.holds = holds;
-    state.focusTrack = null;
-    drawHolds();
-    renderLegend();
-    $("#holdStats").textContent = `${holds.rocks.length} holds · ${holds.tracks.length} routes · ${holds.ms} ms`;
-  } catch (e) {
-    $("#holdStats").innerHTML = `<span class="err">${e.message}</span>`;
-  } finally {
-    loading("stage1", false);
-  }
-  drawPose();
-  runNextMove();
-}
-
-function drawHolds() {
-  const h = state.holds;
-  const svg = clearSvg("stage1", h.image_width, h.image_height);
-  const u = unit(h.image_width, h.image_height);
-  const tm = trackMap(h);
-  const showIds = $("#showIds").checked;
-  for (const r of h.rocks) {
-    const col = routeColor(tm[r.track].colour);
-    const dim = state.focusTrack !== null && r.track !== state.focusTrack;
-    const g = el("g", { opacity: dim ? 0.15 : 1 }, svg);
-    holdShape(g, r, { fill: "none", stroke: "rgba(0,0,0,.55)", "stroke-width": 5 * u, "stroke-linejoin": "round" });
-    holdShape(g, r, { fill: col, "fill-opacity": 0.18, stroke: col, "stroke-width": 2.6 * u, "stroke-linejoin": "round" });
-    if (showIds) {
-      const t = el("text", {
-        x: r.bbox[0], y: r.bbox[1], "font-size": 15 * u, "font-weight": 700, "text-anchor": "middle",
-        "dominant-baseline": "central", fill: "#fff", stroke: "#000", "stroke-width": 3 * u,
-        "paint-order": "stroke", "font-family": "ui-sans-serif, sans-serif",
-      }, g);
-      t.textContent = r.id;
-    }
-  }
-}
-
-function renderLegend() {
-  const box = $("#trackLegend");
-  box.innerHTML = "";
-  for (const t of state.holds.tracks) {
+  const list = state.set?.climbers || [];
+  if (list.length < 2) return;
+  box.append("Through the climb");
+  list.forEach((c, i) => {
     const b = document.createElement("button");
-    b.className = "chip" + (state.focusTrack !== null && state.focusTrack !== t.track ? " dim" : "");
-    b.innerHTML = `<span class="sw" style="background:${realColor(t.colour)};border-color:${routeColor(t.colour)}"></span>${t.count} holds`;
-    b.title = "Highlight this route";
-    b.onclick = () => {
-      state.focusTrack = state.focusTrack === t.track ? null : t.track;
-      drawHolds(); renderLegend();
-    };
+    b.className = state.climber?.example === c ? "active" : "";
+    b.title = `Moment ${i + 1} of ${list.length}`;
+    b.innerHTML = `<img src="/examples/${c}" alt=""><span class="n">${i + 1}</span>`;
+    b.onclick = () => showMoment(i);
     box.appendChild(b);
-  }
+  });
+  const at = list.indexOf(state.climber?.example);
+  const next = document.createElement("button");
+  next.className = "step";
+  next.textContent = at < list.length - 1 ? "Next moment →" : "↺ Start";
+  next.onclick = () => showMoment((at + 1) % list.length);
+  box.appendChild(next);
 }
 
-/* ----------------------------------------------------------------- step 2 */
-
-async function setClimber(src) {
-  state.climber = src;
-  renderClimberThumbs();
-  await runPose();
+/** Jump to the i-th photo of the current climb (holds stay, pose and moves rerun). */
+function showMoment(i) {
+  const list = state.set?.climbers || [];
+  if (!list[i] || state.climber?.example === list[i]) return;
+  state.climber = { example: list[i] };
+  renderClimbers();
+  run({ keepHolds: true });
 }
 
-async function runPose() {
-  const src = state.climber;
-  if (!src) return;
-  loading("stage2", true);
-  $("#poseStats").textContent = "";
-  await setStage("stage2", srcUrl(src));
-  await setStage("stage3", srcUrl(src));
+document.addEventListener("keydown", e => {
+  if (e.target.closest?.("input, textarea") || !state.set) return;
+  const at = state.set.climbers.indexOf(state.climber?.example);
+  if (e.key === "ArrowRight") showMoment(at + 1);
+  if (e.key === "ArrowLeft") showMoment(at - 1);
+});
+
+function useOwnPhotos() {
+  const c = $("#ownClimber").files[0];
+  if (!c) return;
+  const w = $("#ownWall").files[0];
+  state.set = null;
+  markActive("own");
+  state.climber = { file: c, url: URL.createObjectURL(c) };
+  state.wall = w ? { file: w, url: URL.createObjectURL(w) } : state.climber;
+  state.route = null;
+  renderClimbers();
+  run();
+}
+
+/* ----------------------------------------------------------------- pipeline */
+
+async function run({ keepHolds = false } = {}) {
+  const my = ++state.token;
+  if (!keepHolds) state.holds = null;
+  state.pose = null; state.rec = null;
+  busy(true, "Reading the wall…");
+  renderStage();
+  $("#caption").textContent = "";
+  renderAnswer();
   try {
-    const pose = await postImage("/api/pose", src, { model: $("#poseModel").value });
-    if (state.climber !== src) return;
-    state.pose = pose;
-    drawPose();
-    const p = pose.people[0];
-    $("#poseStats").textContent = p
-      ? `${p.visible}/17 keypoints · person ${(p.score * 100).toFixed(0)}% · ${pose.ms} ms`
-      : `No climber found · ${pose.ms} ms`;
-    renderKpList();
+    const [holds, pose] = await Promise.all([
+      keepHolds && state.holds ? state.holds : postImage("/api/holds", state.wall),
+      postImage("/api/pose", state.climber),
+    ]);
+    if (my !== state.token) return;
+    state.holds = holds; state.pose = pose;
+    await nextMove(my);
   } catch (e) {
-    $("#poseStats").innerHTML = `<span class="err">${e.message}</span>`;
+    if (my === state.token) renderAnswer(e.message);
   } finally {
-    loading("stage2", false);
-  }
-  runNextMove();
-}
-
-function drawSkeleton(svg, person, u, opts = {}) {
-  const kp = person.keypoints;
-  const g = el("g", { opacity: opts.opacity ?? 1 }, svg);
-  for (const [a, b] of SKELETON) {
-    if (!kp[a] || !kp[b]) continue;
-    const side = KP_SIDE(a) === KP_SIDE(b) ? KP_SIDE(a) : "c";
-    el("line", { x1: kp[a][0], y1: kp[a][1], x2: kp[b][0], y2: kp[b][1], stroke: "rgba(0,0,0,.5)",
-      "stroke-width": 7 * u, "stroke-linecap": "round" }, g);
-    el("line", { x1: kp[a][0], y1: kp[a][1], x2: kp[b][0], y2: kp[b][1], stroke: SIDE_COL[side],
-      "stroke-width": 3.5 * u, "stroke-linecap": "round" }, g);
-  }
-  kp.forEach((k, i) => {
-    if (!k) return;
-    el("circle", { cx: k[0], cy: k[1], r: 5 * u, fill: SIDE_COL[KP_SIDE(i)], stroke: "#000",
-      "stroke-width": 1.5 * u }, g);
-  });
-  return g;
-}
-
-function drawPose() {
-  const pose = state.pose;
-  if (!pose) return;
-  const svg = clearSvg("stage2", pose.image_width, pose.image_height);
-  const u = unit(pose.image_width, pose.image_height);
-  if ($("#showWallHolds").checked && state.holds) {
-    const sx = pose.image_width / state.holds.image_width, sy = pose.image_height / state.holds.image_height;
-    const tm = trackMap(state.holds);
-    for (const r of state.holds.rocks) {
-      holdShape(svg, r, { fill: "none", stroke: routeColor(tm[r.track].colour), "stroke-width": 2 * u,
-        opacity: 0.7 }, sx, sy);
-    }
-  }
-  for (const p of pose.people) {
-    if ($("#showBox").checked) {
-      const [x1, y1, x2, y2] = p.box;
-      el("rect", { x: x1, y: y1, width: x2 - x1, height: y2 - y1, fill: "none", stroke: "#fff",
-        "stroke-width": 2 * u, "stroke-dasharray": `${8 * u} ${6 * u}`, opacity: 0.8 }, svg);
-    }
-    drawSkeleton(svg, p, u);
+    if (my === state.token) busy(false);
   }
 }
 
-function renderKpList() {
-  const box = $("#kpList");
-  box.innerHTML = "";
-  const p = state.pose?.people[0];
-  if (!p) return;
-  // nose first, then left/right pairs side by side
-  const order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-  order.forEach(i => {
-    const k = p.keypoints[i];
-    const li = document.createElement("li");
-    li.className = (k ? "" : "miss") + (i === 0 ? " wide" : "");
-    const c = k ? Math.min(1, k[2]) : 0;
-    li.innerHTML = `<span>${KP_NAMES[i]}</span><span class="bar"><i style="width:${(c * 100).toFixed(0)}%"></i></span>`;
-    li.title = k ? `confidence ${c.toFixed(2)}` : "not visible";
-    box.appendChild(li);
-  });
-}
-
-/* ----------------------------------------------------------------- step 3 */
-
-let nmToken = 0;
-async function runNextMove() {
+async function nextMove(my = ++state.token) {
   const { holds, pose } = state;
-  renderRouteChips();
-  if (!holds || !pose) return;
-  const person = pose.people[0];
-  if (!person) {
-    state.rec = null;
-    showVerdict("No climber in the step 2 photo, so there's nothing to score.", true);
-    drawNext();
-    return;
-  }
-  const my = ++nmToken;
-  loading("stage3", true);
-  try {
-    const r = await fetch("/api/next-move", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ holds, poses: person.poses, track: state.route, top_k: 6,
-        pose_size: [pose.image_width, pose.image_height] }),
-    });
-    const rec = await r.json();
-    if (my !== nmToken) return;
-    if (!r.ok) throw new Error(rec.detail || r.statusText);
-    state.rec = rec;
-    renderRouteChips();
-    renderMoves();
-    drawNext();
-  } catch (e) {
-    showVerdict(e.message, true);
-  } finally {
-    if (my === nmToken) loading("stage3", false);
-  }
+  const person = pose?.people[0];
+  if (!holds || !person) { state.rec = null; render(); return; }
+  const r = await fetch("/api/next-move", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ holds, poses: person.poses, track: state.route, top_k: 3,
+      pose_size: [pose.image_width, pose.image_height] }),
+  });
+  const rec = await r.json();
+  if (my !== state.token) return;
+  if (!r.ok) throw new Error(rec.detail || r.statusText);
+  state.rec = rec;
+  render();
 }
 
-function showVerdict(html, muted) {
-  const v = $("#verdict");
-  v.className = "verdict" + (muted ? " muted" : "");
-  v.innerHTML = html;
+function pickRoute(track) {
+  state.route = track;
+  state.view = "move";
+  nextMove().catch(e => renderAnswer(e.message));
 }
 
-function renderRouteChips() {
-  const box = $("#routeChips");
-  box.innerHTML = "";
-  if (!state.holds) return;
-  const auto = document.createElement("button");
-  auto.className = "chip auto" + (state.route === null ? " active" : "");
-  const autoT = state.rec?.track_auto ? trackMap(state.holds)[state.rec.track] : null;
-  auto.innerHTML = autoT
-    ? `Auto <span class="sw" style="background:${realColor(autoT.colour)};border-color:${routeColor(autoT.colour)}"></span>`
-    : "Auto";
-  auto.onclick = () => { state.route = null; runNextMove(); };
-  box.appendChild(auto);
-  for (const t of state.holds.tracks) {
-    const b = document.createElement("button");
-    b.className = "chip" + (state.route === t.track ? " active" : "");
-    b.innerHTML = `<span class="sw" style="background:${realColor(t.colour)};border-color:${routeColor(t.colour)}"></span>${t.count}`;
-    b.onclick = () => { state.route = t.track; runNextMove(); };
-    box.appendChild(b);
-  }
+function busy(on, text) {
+  $("#stage").classList.toggle("loading", on);
+  if (text) $("#busy").textContent = text;
 }
 
-function renderMoves() {
-  const rec = state.rec, box = $("#moves");
-  box.innerHTML = "";
-  if (!rec) return;
-  if (!rec.best) {
-    showVerdict(rec.message || "No suggestion.", true);
-    return;
-  }
-  const b = rec.best;
-  showVerdict(`${b.label} → hold #${b.to}<small>${rec.num_candidates} reachable moves scored on this route${rec.track_auto ? " (route picked automatically)" : ""} · ${rec.ms} ms</small>`);
-  for (const c of rec.candidates) {
-    const li = document.createElement("li");
-    li.innerHTML = `<span class="rk">${c.rank}</span><span>${c.label}: #${c.from} → #${c.to}</span>
-      <span class="bar"><i style="width:${Math.max(4, c.confidence * 100).toFixed(0)}%"></i></span>`;
-    li.title = `model score ${c.score.toFixed(3)}`;
-    li.onmouseenter = () => { state.hoverMove = c.rank; drawNext(); };
-    li.onmouseleave = () => { state.hoverMove = null; drawNext(); };
-    box.appendChild(li);
+/* ------------------------------------------------------------------- render */
+
+function render() {
+  renderStage();
+  renderAnswer();
+}
+
+function setTabs() {
+  document.querySelectorAll(".tabs button").forEach(b =>
+    b.setAttribute("aria-selected", String(b.dataset.view === state.view)));
+}
+
+function renderStage() {
+  setTabs();
+  const { holds, pose, view } = state;
+  const showWall = view === "holds";
+  const src = showWall ? state.wall : state.climber;
+  const dims = showWall ? holds : pose;
+  const img = $("#stage img"), svg = $("#stage svg");
+  if (img.getAttribute("src") !== srcUrl(src)) img.src = srcUrl(src);
+  svg.innerHTML = "";
+  if (!dims) return;
+  const W = dims.image_width, H = dims.image_height, u = unit(W, H);
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  if (view === "holds") drawHoldsView(svg, u);
+  else if (view === "climber") drawClimberView(svg, u);
+  else drawMoveView(svg, W, H, u);
+  $("#caption").textContent = CAPTIONS[view](view === "climber" ? pose : holds);
+}
+
+function drawHoldsView(svg, u) {
+  const { holds, rec } = state;
+  const active = rec?.track;
+  for (const r of holds.rocks) {
+    const col = vivid(trackOf(holds, r.track).colour);
+    const on = active === undefined || r.track === active;
+    const g = el("g", { class: "hold", opacity: on ? 1 : 0.35 }, svg);
+    holdShape(g, r, { fill: "none", stroke: "rgba(0,0,0,.55)", "stroke-width": 5 * u });
+    holdShape(g, r, { fill: col, "fill-opacity": on ? 0.2 : 0.05, stroke: col, "stroke-width": 2.6 * u });
+    g.onclick = () => pickRoute(r.track);
   }
 }
 
-function arrow(svg, x1, y1, x2, y2, { color, width, dash, head, u, halo = true }) {
-  const ang = Math.atan2(y2 - y1, x2 - x1);
-  const ex = x2 - Math.cos(ang) * head * 0.6, ey = y2 - Math.sin(ang) * head * 0.6;
-  const g = el("g", {}, svg);
-  if (halo) el("line", { x1, y1, x2: ex, y2: ey, stroke: "rgba(0,0,0,.55)", "stroke-width": width + 3 * u,
-    "stroke-linecap": "round" }, g);
-  el("line", { x1, y1, x2: ex, y2: ey, stroke: color, "stroke-width": width, "stroke-linecap": "round",
-    ...(dash ? { "stroke-dasharray": dash } : {}) }, g);
-  const p = (a, r) => `${x2 - Math.cos(ang + a) * r},${y2 - Math.sin(ang + a) * r}`;
-  el("polygon", { points: `${x2},${y2} ${p(0.45, head)} ${p(-0.45, head)}`, fill: color,
-    stroke: "rgba(0,0,0,.55)", "stroke-width": 1.5 * u }, g);
-  return g;
+function drawClimberView(svg, u) {
+  for (const p of state.pose.people) drawSkeleton(svg, p, u);
 }
 
-function badge(svg, x, y, text, u, { fill = "#1d1d1f", color = "#fff", r = 13 } = {}) {
-  el("circle", { cx: x, cy: y, r: r * u, fill, stroke: "#fff", "stroke-width": 2 * u }, svg);
-  const t = el("text", { x, y, "font-size": r * 0.95 * u, "font-weight": 800, fill: color, "text-anchor": "middle",
-    "dominant-baseline": "central", "font-family": "ui-sans-serif, sans-serif" }, svg);
-  t.textContent = text;
-}
+const LIMB_ORDER = ["left_hand", "right_hand", "left_foot", "right_foot"];
+const LIMB_NAME = { left_hand: "Left hand", right_hand: "Right hand", left_foot: "Left foot", right_foot: "Right foot" };
+const limbColour = limb => SIDE_COL[limb.startsWith("left") ? "l" : "r"];
 
-function drawNext() {
-  const { pose, holds, rec } = state;
-  if (!pose) return;
-  const W = pose.image_width, H = pose.image_height;
-  const svg = clearSvg("stage3", W, H);
-  const u = unit(W, H);
-  if (!holds) return;
+function drawMoveView(svg, W, H, u) {
+  const { holds, pose, rec, focus } = state;
   const sx = W / holds.image_width, sy = H / holds.image_height;
   const byId = Object.fromEntries(holds.rocks.map(r => [r.id, r]));
-  const tm = trackMap(holds);
   const ctr = id => [byId[id].bbox[0] * sx, byId[id].bbox[1] * sy];
+  el("rect", { x: 0, y: 0, width: W, height: H, fill: "#000", opacity: 0.25, "pointer-events": "none" }, svg);
 
-  // dim the photo a touch so the overlay reads
-  el("rect", { x: 0, y: 0, width: W, height: H, fill: "#000", opacity: 0.18 }, svg);
-
-  if (rec) {
-    const col = routeColor(tm[rec.track]?.colour || [255, 255, 255]);
-    for (const r of holds.rocks.filter(r => r.track === rec.track)) {
-      holdShape(svg, r, { fill: "none", stroke: "rgba(0,0,0,.5)", "stroke-width": 4.5 * u }, sx, sy);
-      holdShape(svg, r, { fill: col, "fill-opacity": 0.15, stroke: col, "stroke-width": 2.2 * u }, sx, sy);
-    }
-  }
-  for (const p of pose.people) drawSkeleton(svg, p, u, { opacity: 0.55 });
-  if (!rec) return;
-
-  // current holds
-  const onHold = {};
-  for (const [limb, id] of Object.entries(rec.current || {})) {
-    if (id === null || id === undefined || !byId[id]) continue;
-    (onHold[id] = onHold[id] || []).push(LIMB_SHORT[limb]);
-  }
-  for (const [id, limbs] of Object.entries(onHold)) {
-    holdShape(svg, byId[id], { fill: "none", stroke: "#fff", "stroke-width": 3.5 * u }, sx, sy);
-    const [x, y] = ctr(id);
-    const r = byId[id];
-    limbs.forEach((l, i) => badge(svg, x + (i - (limbs.length - 1) / 2) * 29 * u, y - r.bbox[3] * sy / 2 - 16 * u, l, u, { r: 12 }));
-  }
-
-  // candidates: alternatives first (underneath), best last
-  const cands = [...(rec.candidates || [])].reverse();
-  for (const c of cands) {
-    if (!byId[c.from] || !byId[c.to]) continue;
-    const [x1, y1] = ctr(c.from), [x2, y2] = ctr(c.to);
-    const best = c.rank === 1, hover = state.hoverMove === c.rank;
-    const show = best || hover || state.hoverMove === null;
-    if (!show) continue;
-    if (best || hover) {
-      holdShape(svg, byId[c.to], { fill: "#ff5a1f", "fill-opacity": 0.35, stroke: "#ff5a1f", "stroke-width": 4 * u }, sx, sy);
-      arrow(svg, x1, y1, x2, y2, { color: hover && !best ? "#ffd23d" : "#ff5a1f", width: 6 * u, head: 26 * u, u });
+  // every hold stays tappable (to switch route); route holds are drawn in their colour
+  const t = rec && trackOf(holds, rec.track);
+  const col = t ? vivid(t.colour) : "#fff";
+  for (const r of holds.rocks) {
+    const onRoute = rec && r.track === rec.track;
+    const g = el("g", { class: "hold" }, svg);
+    if (onRoute) {
+      holdShape(g, r, { fill: "none", stroke: "rgba(0,0,0,.5)", "stroke-width": 4 * u }, sx, sy);
+      holdShape(g, r, { fill: col, "fill-opacity": 0.1, stroke: col, "stroke-width": 2 * u, "stroke-opacity": 0.75 }, sx, sy);
     } else {
-      arrow(svg, x1, y1, x2, y2, { color: "rgba(255,255,255,.85)", width: 2.2 * u, head: 13 * u, u,
-        dash: `${7 * u} ${6 * u}`, halo: false });
-      badge(svg, x2, y2, String(c.rank), u, { r: 10, fill: "#fff", color: "#1d1d1f" });
+      holdShape(g, r, { fill: "#fff", "fill-opacity": 0.01, stroke: "#fff", "stroke-opacity": 0.22,
+        "stroke-width": 1.2 * u }, sx, sy);
+    }
+    g.onclick = () => pickRoute(r.track);
+  }
+  for (const p of pose.people) drawSkeleton(svg, p, u, 0.55);
+  if (!rec || rec.off_route) return;
+
+  const layer = el("g", { "pointer-events": "none" }, svg);
+  const opts = rec.options || {};
+  if (focus) {
+    // one limb's options, with arrows from the hold it's on
+    for (const id of opts[focus] || []) {
+      if (!byId[id]) continue;
+      const c = limbColour(focus);
+      if (rec.current[focus] != null && byId[rec.current[focus]]) {
+        const [x1, y1] = ctr(rec.current[focus]), [x2, y2] = ctr(id);
+        arrow(layer, x1, y1, x2, y2, { color: c, width: 3 * u, head: 15 * u, u });
+      }
+      holdShape(layer, byId[id], { fill: c, "fill-opacity": 0.28, stroke: c, "stroke-width": 3.2 * u,
+        "stroke-dasharray": `${7 * u} ${4 * u}` }, sx, sy);
+    }
+  } else {
+    // everything in reach, faintly
+    const reach = new Set(Object.values(opts).flat());
+    for (const id of reach) {
+      if (byId[id]) holdShape(layer, byId[id], { fill: "none", stroke: "#fff", "stroke-opacity": 0.7,
+        "stroke-width": 2 * u, "stroke-dasharray": `${6 * u} ${4 * u}` }, sx, sy);
+    }
+    // likely moves: #1 bold, #2-3 thin and numbered (or only the hovered one)
+    const likely = (rec.likely || []).map((m, i) => ({ ...m, i }))
+      .filter(m => state.focusMove === null || m.i === state.focusMove).reverse();
+    for (const m of likely) {
+      if (!byId[m.from] || !byId[m.to]) continue;
+      const [x1, y1] = ctr(m.from), [x2, y2] = ctr(m.to);
+      const top = m.i === 0 || state.focusMove === m.i;
+      const c = top ? ACCENT : "#fff";
+      holdShape(layer, byId[m.to], { fill: c, "fill-opacity": top ? 0.35 : 0.15, stroke: c,
+        "stroke-width": (top ? 4 : 2.5) * u }, sx, sy);
+      arrow(layer, x1, y1, x2, y2, { color: c, width: (top ? 6 : 2.5) * u, head: (top ? 24 : 14) * u, u });
+      badge(layer, x2 + byId[m.to].bbox[2] * sx / 2 + 6 * u, y2 - byId[m.to].bbox[3] * sy / 2, String(m.i + 1), u,
+        { r: 11, fill: top ? ACCENT : "#fff", color: top ? "#fff" : "#111" });
     }
   }
-  if (rec.best && byId[rec.best.to]) {
-    const [x, y] = ctr(rec.best.to);
-    badge(svg, x, y, "1", u, { r: 14, fill: "#ff5a1f" });
+  // where each hand and foot is now
+  const onHold = {};
+  for (const limb of LIMB_ORDER) {
+    const id = rec.current?.[limb];
+    if (id === null || id === undefined || !byId[id]) continue;
+    (onHold[id] = onHold[id] || []).push(limb);
+  }
+  for (const [id, ls] of Object.entries(onHold)) {
+    const [x, y] = ctr(id), top = y - byId[id].bbox[3] * sy / 2 - 16 * u;
+    ls.forEach((l, i) => badge(layer, x + (i - (ls.length - 1) / 2) * 29 * u, top, LIMB_SHORT[l], u,
+      { fill: limbColour(l), color: "#111" }));
   }
 }
 
-/* ------------------------------------------------------------------ wire */
+/* ------------------------------------------------------------------ answer */
 
-function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+const GLYPHS = ["→", "↗", "↑", "↖", "←", "↙", "↓", "↘"];
+const DIRS = ["right", "up and right", "up", "up and left", "left", "down and left", "down", "down and right"];
 
-function bind() {
-  const rerunHolds = debounce(runHolds, 250);
-  $("#tracks").oninput = e => { $("#tracksOut").textContent = e.target.value; state.route = null; rerunHolds(); };
-  $("#conf").oninput = e => { $("#confOut").textContent = (+e.target.value).toFixed(2); state.route = null; rerunHolds(); };
-  $("#showIds").onchange = () => state.holds && drawHolds();
-  $("#outlines").onchange = runHolds;
-  $("#poseModel").onchange = runPose;
-  $("#showBox").onchange = drawPose;
-  $("#showWallHolds").onchange = drawPose;
-
-  $("#wallUpload").onchange = e => {
-    const f = e.target.files[0]; if (!f) return;
-    state.route = null;
-    setWall({ file: f, url: URL.createObjectURL(f) });
-    e.target.value = "";
-  };
-  $("#climberUpload").onchange = e => {
-    const f = e.target.files[0]; if (!f) return;
-    setClimber({ file: f, url: URL.createObjectURL(f) });
-    e.target.value = "";
-  };
+/** [arrow glyph, "up and left, about half a body length"] for a move. */
+function moveWords(m, holds) {
+  const byId = Object.fromEntries(holds.rocks.map(r => [r.id, r]));
+  const a = byId[m.from].bbox, b = byId[m.to].bbox;
+  const dx = b[0] - a[0], up = a[1] - b[1];
+  const k = (Math.round(Math.atan2(up, dx) / (Math.PI / 4)) + 8) % 8;
+  const reach = Math.hypot(dx, up) / (state.rec?.person_size || 1);
+  const far = reach < 0.25 ? "a short move" : reach < 0.5 ? "about half a body length"
+    : reach < 0.8 ? "a long reach" : "a big move";
+  return [GLYPHS[k], `${DIRS[k]}, ${far}`];
 }
 
-bind();
+function renderAnswer(error) {
+  const box = $("#answer"), { rec, holds, pose } = state;
+  const set = (id, v) => { $(id).textContent = v; };
+  box.classList.remove("empty");
+  $("#limbs").innerHTML = "";
+  $("#likely").innerHTML = "";
+  set("#accuracy", "");
+  $("#route").innerHTML = "";
+  const empty = (title, detail) => { box.classList.add("empty"); set("#headline", title); set("#detail", detail || ""); };
+
+  if (error) return empty("Something went wrong", error);
+  if (!holds || !pose) return empty("Working on it…");
+  if (!pose.people.length) return empty("No climber found", "Pick a photo with someone on the wall.");
+
+  const t = rec && trackOf(holds, rec.track);
+  if (t) {
+    $("#route").innerHTML = `<span class="sw" style="background:${realColor(t.colour)}"></span>
+      <span>${t.name[0].toUpperCase() + t.name.slice(1)} route
+      <small>${rec.track_auto ? "Picked from where the hands and feet are" : "You picked this route"}</small></span>`;
+  }
+  if (rec?.off_route) {
+    return empty(rec.track_auto ? "Can't place the climber" : "Not on this route",
+      rec.message + (rec.track_auto ? " Try another photo." : " Tap a hold they're on."));
+  }
+  if (!rec?.options) return empty("No options found", rec?.message || "");
+
+  const all = new Set(Object.values(rec.options).flat());
+  const likely = rec.likely || [];
+  if (likely.length) {
+    const top = likely[0];
+    set("#headline", `${top.label} ${moveWords(top, holds)[0]}`);
+    likely.forEach((m, i) => {
+      const [glyph, words] = moveWords(m, holds);
+      const li = document.createElement("li");
+      li.innerHTML = `<span class="rk">${i + 1}</span>
+        <span class="what">${m.label} ${glyph}<small>${words}</small></span>
+        <span class="pct">${Math.round(m.p * 100)}%</span>
+        <span class="bar"><i style="width:${Math.max(3, m.p * 100).toFixed(0)}%"></i></span>`;
+      const show = on => {
+        state.focusMove = on ? i : null; state.focus = null;
+        if (on) state.view = "move";
+        document.querySelectorAll("#likely li").forEach(x => x.classList.toggle("on", on && x === li));
+        renderStage();
+      };
+      li.onmouseenter = () => show(true);
+      li.onmouseleave = () => show(false);
+      li.onclick = () => show(state.focusMove !== i);
+      $("#likely").appendChild(li);
+    });
+    const mt = rec.likely_metrics;
+    if (mt) set("#accuracy", `Tested on climbs it never saw, the real move was in its top 3 ` +
+      `${Math.round(mt.climber.top3 * 100)}% of the time for a new climber and ` +
+      `${Math.round(mt.route.top3 * 100)}% on a new route.`);
+  } else {
+    set("#headline", all.size ? "No ranking available" : "Nothing in reach");
+  }
+  set("#detail", all.size ? `${all.size} holds on the route are within reach. Hover or tap a hand or foot to see its options.`
+    : "Nothing on this route is within reach from here.");
+  for (const limb of LIMB_ORDER) {
+    const n = (rec.options[limb] || []).length;
+    const li = document.createElement("li");
+    li.className = n ? "" : "none";
+    li.innerHTML = `<span class="dot" style="background:${limbColour(limb)}"></span>${LIMB_NAME[limb]}
+      <span class="where">${n === 1 ? "1 option" : `${n} options`}</span>`;
+    const show = on => {
+      state.focus = on ? limb : null;
+      if (on) state.view = "move";
+      document.querySelectorAll("#limbs li").forEach(x => x.classList.toggle("on", on && x === li));
+      renderStage();
+    };
+    li.onmouseenter = () => show(true);
+    li.onmouseleave = () => show(false);
+    li.onclick = () => show(state.focus !== limb);   // tap on phones
+    $("#limbs").appendChild(li);
+  }
+}
+
+/* ------------------------------------------------------------------- wire */
+
+document.querySelectorAll(".tabs button").forEach(b => {
+  b.onclick = () => { state.view = b.dataset.view; renderStage(); };
+});
+$("#ownClimber").onchange = useOwnPhotos;
+$("#ownWall").onchange = useOwnPhotos;
 loadSets();

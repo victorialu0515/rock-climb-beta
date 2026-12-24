@@ -1,0 +1,24 @@
+{
+  "old": {
+    "weights": "models/rock_detector.pt",
+    "imgsz": 640,
+    "task": "detect",
+    "box_precision": 0.8399924708754639,
+    "box_recall": 0.744829595106321,
+    "box_map50": 0.8111887474182444,
+    "box_map50_95": 0.5253136624481995,
+    "ms_per_image": 21.807304101530463
+  },
+  "new": {
+    "weights": "models/hold_segmenter.pt",
+    "imgsz": 1024,
+    "task": "segment",
+    "box_precision": 0.9171795042695701,
+    "box_recall": 0.9035828721235072,
+    "box_map50": 0.9505146170213881,
+    "box_map50_95": 0.8246382632743183,
+    "ms_per_image": 221.8434683792293,
+    "mask_map50": 0.925479622229224,
+    "mask_map50_95": 0.624338872544722
+  }
+}

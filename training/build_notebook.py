@@ -30,11 +30,19 @@ Fine-tunes a YOLO **segmentation** model on [ClimbInst](https://huggingface.co/d
 on the 50 held-out test photos.
 
 **Before you start:** Runtime → Change runtime type → **T4 GPU**. Then Runtime → Run all.
-Training takes about 3 hours; keep the tab open.
+Training takes about 2 hours. Checkpoints are saved to your Google Drive (`MyDrive/rock-climb-beta/`), so if Colab
+disconnects or runs out of free GPU time, just come back later and Run all again: it picks up where it stopped.
 """),
     code("""
 !nvidia-smi --query-gpu=name,memory.total --format=csv
 !pip -q install ultralytics==8.4.231 huggingface_hub
+"""),
+    md("## 0. Save checkpoints to Google Drive (approve the pop-up)"),
+    code("""
+from google.colab import drive
+drive.mount("/content/drive")
+RUNS = "/content/drive/MyDrive/rock-climb-beta/runs"
+BEST = f"{RUNS}/seg/weights/best.pt"
 """),
     md("## 1. The scripts (same as `training/` in the repo)"),
     embed("prepare_climbinst.py"),
@@ -47,7 +55,7 @@ snapshot_download("ClimbVision/ClimbInst", repo_type="dataset", local_dir="data/
 !python prepare_climbinst.py --src data/ClimbInst --out data/climbinst-yolo
 """),
     md("## 3. Train"),
-    code("!python train_holds.py --data data/climbinst-yolo/data.yaml"),
+    code("!python train_holds.py --data data/climbinst-yolo/data.yaml --project {RUNS}"),
     md("""
 ## 4. Compare with the original model
 
@@ -58,7 +66,7 @@ import os
 from google.colab import files
 up = files.upload()  # pick models/rock_detector.pt
 old = next(iter(up), None)
-models = (f"--model old={old} " if old else "") + "--model new=runs/holds/seg/weights/best.pt"
+models = (f"--model old={old} " if old else "") + f"--model new={BEST}"
 !python evaluate_holds.py --data data/climbinst-yolo/data.yaml {models}
 """),
     md("## 5. Look at a few test predictions"),
@@ -66,7 +74,7 @@ models = (f"--model old={old} " if old else "") + "--model new=runs/holds/seg/we
 from ultralytics import YOLO
 from IPython.display import Image, display
 import glob
-model = YOLO("runs/holds/seg/weights/best.pt")
+model = YOLO(BEST)
 for p in sorted(glob.glob("data/climbinst-yolo/images/test/*"))[:4]:
     r = model.predict(p, imgsz=1024, conf=0.35, verbose=False)[0]
     r.save(filename="pred.jpg")
@@ -75,7 +83,7 @@ for p in sorted(glob.glob("data/climbinst-yolo/images/test/*"))[:4]:
     md("## 6. Download the results\nPut `hold_segmenter.pt` in the repo's `models/` folder and `results.json` in `training/`."),
     code("""
 import shutil
-shutil.copy("runs/holds/seg/weights/best.pt", "hold_segmenter.pt")
+shutil.copy(BEST, "hold_segmenter.pt")
 files.download("hold_segmenter.pt")
 files.download("results.json")
 """),
