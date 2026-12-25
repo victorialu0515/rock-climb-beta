@@ -33,6 +33,8 @@ LIMB_LABELS = {"left_hand": "Left hand", "right_hand": "Right hand",
 L_SHOULDER, R_SHOULDER, L_EAR, R_EAR = 5, 6, 3, 4
 L_ELBOW, R_ELBOW, L_WRIST, R_WRIST = 7, 8, 9, 10
 L_HIP, R_HIP, L_ANKLE, R_ANKLE = 11, 12, 15, 16
+L_KNEE, R_KNEE = 13, 14
+FOOT_REACH = 0.3  # the foot is past the ankle: ankle + 0.3 * (ankle - knee) (tuned on The Way Up)
 
 _model = None
 _lock = threading.Lock()
@@ -114,10 +116,51 @@ def match_limbs(poses: np.ndarray, rocks: list[dict], person_size: float, image_
                 hits = near or hits
             out[limb] = hits[0] if hits else _search(guess, rocks, by_id, person_size, 0.08, limit_hidden)
 
-    for limb, ankle in (("left_foot", L_ANKLE), ("right_foot", R_ANKLE)):
-        pt = tuple(poses[ankle]) if _exists(poses[ankle][0]) else None
+    for limb, ankle, knee in (("left_foot", L_ANKLE, L_KNEE), ("right_foot", R_ANKLE, R_KNEE)):
+        pt = _foot_point(poses, ankle, knee)
         out[limb] = _search(pt, rocks, by_id, person_size, 0.05, 1.0) if pt else None
     return out
+
+
+def _foot_point(poses, ankle: int, knee: int):
+    """The foot is past the ankle, along the shin (FOOT_REACH, tuned on The Way Up)."""
+    if not _exists(poses[ankle][0]):
+        return None
+    a, k = np.asarray(poses[ankle], float), np.asarray(poses[knee], float)
+    return tuple(a + FOOT_REACH * (a - k)) if _exists(k[0]) else tuple(a)
+
+
+def _limb_points(poses: np.ndarray) -> list:
+    """Where the hands and feet are: wrists as-is, feet pushed past the ankle along the shin."""
+    pts = [tuple(poses[w]) for w in (L_WRIST, R_WRIST) if _exists(poses[w][0])]
+    return pts + [p for p in (_foot_point(poses, L_ANKLE, L_KNEE), _foot_point(poses, R_ANKLE, R_KNEE)) if p]
+
+
+def _box_distance(p, r) -> float:
+    cx, cy, w, h = r["bbox"]
+    return float(math.hypot(max(abs(p[0] - cx) - w / 2, 0), max(abs(p[1] - cy) - h / 2, 0)))
+
+
+def climber_fit(poses, rocks: list[dict]) -> float:
+    """How well a person's hands and feet sit on holds (lower = more likely the climber).
+
+    Pose models pick the clearest person in a photo, which is often someone standing
+    on the ground rather than the small climber up the wall.
+    """
+    poses = np.asarray(poses, float)
+    pts = _limb_points(poses)
+    if len(pts) < 2 or not rocks:
+        return float("inf")
+    size = max(_person_size(poses), 1.0)
+    return float(np.mean([min(min(_box_distance(p, r) for r in rocks) / size, 1.0) for p in pts])) \
+        + 0.25 * (4 - len(pts))
+
+
+def pick_climber(people_poses: list, rocks: list[dict]) -> int:
+    """Index of the detected person most likely to be the climber."""
+    if len(people_poses) <= 1:
+        return 0
+    return int(np.argmin([climber_fit(p, rocks) for p in people_poses]))
 
 
 def choose_track(poses: np.ndarray, holds: dict) -> int:
@@ -159,7 +202,7 @@ def _features(cur: dict, nxt: dict, center, size) -> dict:
 
 
 def recommend(poses, holds: dict, track: int | None = None, top_k: int = 5,
-              pose_size: tuple[int, int] | None = None) -> dict:
+              pose_size: tuple[int, int] | None = None, people: list | None = None) -> dict:
     """Run step 3.
 
     poses: 17 [x, y] keypoints in the climber photo ([0, 0] = not visible)
@@ -167,14 +210,19 @@ def recommend(poses, holds: dict, track: int | None = None, top_k: int = 5,
     track: route id, or None to pick it from the climber's position
     pose_size: (w, h) of the climber photo, used to rescale holds if the two
                photos have different resolutions
+    people: every detected person's keypoints; the one whose hands and feet best fit
+            the holds is used as the climber (returned as "person")
     """
-    poses = np.array(poses, dtype=float)
     rocks_all = holds["rocks"]
     if pose_size and (pose_size[0] != holds["image_width"] or pose_size[1] != holds["image_height"]):
         sx, sy = pose_size[0] / holds["image_width"], pose_size[1] / holds["image_height"]
         rocks_all = [{**r, "bbox": [r["bbox"][0] * sx, r["bbox"][1] * sy, r["bbox"][2] * sx, r["bbox"][3] * sy]}
                      for r in rocks_all]
         holds = {**holds, "rocks": rocks_all}
+    person = pick_climber(people, rocks_all) if people else 0
+    if people:
+        poses = people[person]
+    poses = np.array(poses, dtype=float)
     image_height = pose_size[1] if pose_size else holds["image_height"]
 
     auto = track is None
@@ -183,7 +231,7 @@ def recommend(poses, holds: dict, track: int | None = None, top_k: int = 5,
     rocks = [r for r in rocks_all if r["track"] == track]
     by_id = {r["id"]: r for r in rocks}
 
-    base = {"track": track, "track_auto": auto, "current": {}, "candidates": [], "best": None}
+    base = {"track": track, "track_auto": auto, "current": {}, "candidates": [], "best": None, "person": person}
     size = _person_size(poses)
     if size <= 0 or len(rocks) == 0:
         base["message"] = "No climber pose or no holds on this route."
@@ -199,10 +247,13 @@ def recommend(poses, holds: dict, track: int | None = None, top_k: int = 5,
     # If the matched holds are far from the visible hands and feet, the climber isn't on this
     # route; scoring "moves" from holds they aren't touching would be nonsense.
     far = []
-    for limb, kp in (("left_hand", L_WRIST), ("right_hand", R_WRIST), ("left_foot", L_ANKLE), ("right_foot", R_ANKLE)):
-        if _exists(poses[kp][0]):
+    points = {"left_hand": tuple(poses[L_WRIST]) if _exists(poses[L_WRIST][0]) else None,
+              "right_hand": tuple(poses[R_WRIST]) if _exists(poses[R_WRIST][0]) else None,
+              "left_foot": _foot_point(poses, L_ANKLE, L_KNEE), "right_foot": _foot_point(poses, R_ANKLE, R_KNEE)}
+    for limb, pt in points.items():
+        if pt:
             r = by_id[on[limb]]
-            d = math.hypot(r["bbox"][0] - poses[kp][0], r["bbox"][1] - poses[kp][1]) / size
+            d = math.hypot(r["bbox"][0] - pt[0], r["bbox"][1] - pt[1]) / size
             base.setdefault("limb_distance", {})[limb] = round(d, 3)
             if d > OFF_ROUTE_DISTANCE:
                 far.append(LIMB_LABELS[limb].lower())

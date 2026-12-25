@@ -140,3 +140,16 @@ def test_likely_moves_in_app(results, s):
     ids = {r["id"] for r in holds["rocks"]}
     assert 1 <= len(rec["likely"]) <= 3
     assert all(m["to"] in ids and m["from"] in ids for m in rec["likely"])
+
+
+def test_climber_is_picked_over_a_bystander():
+    """The person whose hands and feet are on holds is the climber, not the clearest person."""
+    from climbbeta.next_move import pick_climber
+    rocks = [{"id": i, "bbox": [x, y, 30, 30], "track": 0}
+             for i, (x, y) in enumerate([(400, 300), (600, 300), (420, 700), (580, 700)])]
+    climber = np.zeros((17, 2))
+    climber[[9, 10, 15, 16]] = [(400, 300), (600, 300), (420, 690), (580, 690)]   # wrists, ankles on holds
+    climber[[13, 14]] = [(430, 600), (570, 600)]                                     # knees
+    climber[[5, 6, 11, 12]] = [(450, 400), (550, 400), (460, 550), (540, 550)]
+    bystander = climber + [900, 300]                                                 # same body, off the wall
+    assert pick_climber([bystander.tolist(), climber.tolist()], rocks) == 1

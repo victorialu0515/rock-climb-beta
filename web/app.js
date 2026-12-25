@@ -274,12 +274,18 @@ async function nextMove(my = ++state.token) {
   if (!holds || !person) { state.rec = null; render(); return; }
   const r = await fetch("/api/next-move", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ holds, poses: person.poses, track: state.route, top_k: 3,
+    body: JSON.stringify({ holds, people: pose.people.map(p => p.poses), track: state.route, top_k: 3,
       pose_size: [pose.image_width, pose.image_height] }),
   });
   const rec = await r.json();
   if (my !== state.token) return;
   if (!r.ok) throw new Error(rec.detail || r.statusText);
+  if (rec.person) {  // the climber isn't the most visible person: put them first
+    const ppl = pose.people.slice();
+    ppl.unshift(...ppl.splice(rec.person, 1));
+    state.pose = { ...pose, people: ppl };
+    rec.person = 0;
+  }
   state.rec = rec;
   render();
 }

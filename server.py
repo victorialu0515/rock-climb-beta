@@ -157,7 +157,7 @@ async def api_pose(file: UploadFile | None = File(None), example: str | None = F
         raise HTTPException(400, "model must be w48 or w32")
     img, ex = await _load_image(file, example)
     t = time.perf_counter()
-    run = lambda: estimate_pose(img, model=model)
+    run = lambda: estimate_pose(img, model=model, max_people=3)  # the climber is picked against the holds
     res = await run_in_threadpool(_cached, ("pose", ex, model), run) if ex else await run_in_threadpool(run)
     return {**res, "ms": round((time.perf_counter() - t) * 1000)}
 
@@ -166,14 +166,15 @@ async def api_pose(file: UploadFile | None = File(None), example: str | None = F
 async def api_next_move(payload: dict):
     try:
         holds = payload["holds"]
-        poses = payload["poses"]
+        people = payload.get("people")
+        poses = payload["poses"] if not people else people[0]
     except KeyError as e:
         raise HTTPException(400, f"missing {e}")
     track = payload.get("track")
     size = payload.get("pose_size")
     t = time.perf_counter()
     res = await run_in_threadpool(recommend, poses, holds, track, int(payload.get("top_k", 6)),
-                                  tuple(size) if size else None)
+                                  tuple(size) if size else None, people)
     return {**res, "ms": round((time.perf_counter() - t) * 1000)}
 
 

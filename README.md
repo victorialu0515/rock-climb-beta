@@ -126,7 +126,8 @@ Cross-validated, so test climbs are never seen in training:
 | "Nearest hold above" rule | 6.2% | 25.4% | 6.2% | 25.4% |
 | Original poseScore Ridge | 0.0% | 0.0% | 0.0% | 0.0% |
 | Logistic regression | 29.5% | 61.7% | 16.7% | 51.3% |
-| **Gradient-boosted trees (used)** | **58.5%** | **85.2%** | **32.5%** | **69.6%** |
+| Gradient-boosted trees | 58.5% | 85.2% | 32.5% | 69.6% |
+| **Gradient-boosted trees + our hand scores (used, below)** | | **84.4%** | | **70.6%** |
 
 "New route" trains on one route and tests on the other, which is the honest number for a wall the model has never
 seen. Adding the climber's move history (what video would give) didn't help, so the photo-only model is used.
@@ -136,6 +137,43 @@ the whole app and each prediction was compared with the next hold change the pip
 the real move was in the top 3 about **34%** of the time (379 frames; chance is about 5-10%). That check is noisy
 (limbs flicker between neighbouring holds), but it's well below the 70% on The Way Up: the full photo pipeline
 and new walls are the hard part.
+
+### Plus our own hand-scored moves
+
+In 2024 the poseScore candidate generator dumped every reachable move for 18 climber photos on our walls,
+and each move was scored 0-100 by hand (`training/scored_moves.csv`, 144 moves). Those scores never reached
+the old model (it trained on a made-up target). Now they're part of training: a move scored 65 counts as
+0.65 of a positive example and 0.35 of a negative, weighted 10x against a Way Up candidate.
+
+Each photo held out in turn (The Way Up always in training):
+
+| Model | Agrees with the hand scores (Spearman) | Picks a best-scored move | Its pick vs. an average move |
+|---|---|---|---|
+| Random | 0.01 | 17% | +0.6 pts |
+| Original poseScore Ridge | -0.18 | 6% | -14.7 pts |
+| The Way Up only | 0.45 | 39% | +16.7 pts |
+| Hand scores only | 0.64 | 61% | +23.1 pts |
+| **Both (used)** | **0.60** | **56%** | **+21.4 pts** |
+
+The combined model keeps its accuracy on real climbs (new climber top-3 84.4%, new route 70.6%) while
+ranking moves on our walls close to how a climber scored them. Caveat: several of the 18 photos are frames
+of the same climb, so holding out one photo isn't a fully unseen wall.
+
+### Which hold is each hand and foot on?
+
+Every suggestion starts from where the hands and feet are, so this step was measured on its own with
+The Way Up's 720p videos: every 0.5 s of all 22 climbs (2,254 frames), the pose model's hold assignment
+was compared with the labelled one, using the dataset's own hold boxes (`training/eval_limb_matching.py`).
+
+| | Hands | Feet | Hidden hands |
+|---|---|---|---|
+| Before | 68.1% | 58.2% | 56.0% |
+| Foot placed past the ankle (ankle + 0.3 x shin) | 68.1% | 65.6% | 56.0% |
+| **+ pick the climber among everyone detected (used)** | **77.3%** | **77.1%** | **67.9%** |
+
+Most big misses were the pose model choosing a bystander on the ground (clearer than a small climber high
+on the wall). The pose step now keeps up to 3 people and the next-move step uses the one whose hands and
+feet best fit the holds.
 
 Dataset note: in most of the dataset's 4-point `bolt_holes.json` files the two top image points are listed
 right-to-left while the wall coordinates go left-to-right, which mirrors the top edge (holds landed metres off the

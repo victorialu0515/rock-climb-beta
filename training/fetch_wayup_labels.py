@@ -28,6 +28,7 @@ class HTTPRangeFile(io.RawIOBase):
     """Read-only, seekable view of a remote file, fetched in cached blocks via HTTP Range."""
 
     BLOCK = 1 << 20  # 1 MiB
+    MAX_CACHED = 64  # blocks kept in memory (videos stream through, so keep the cache small)
 
     def __init__(self, url: str):
         self.url, self.pos, self.cache, self.fetched = url, 0, {}, 0
@@ -54,6 +55,8 @@ class HTTPRangeFile(io.RawIOBase):
                 try:
                     with urllib.request.urlopen(req, timeout=60) as r:
                         self.cache[i] = r.read()
+                    while len(self.cache) > self.MAX_CACHED:
+                        self.cache.pop(next(iter(self.cache)))  # oldest first
                     break
                 except (OSError, http.client.HTTPException):
                     if attempt == 4:
@@ -85,6 +88,8 @@ def main() -> None:
     ap.add_argument("--list", action="store_true", help="only list the zip's contents")
     ap.add_argument("--out", type=Path, default=Path("data/the-way-up"))
     ap.add_argument("--max-mb", type=float, default=100, help="skip any single non-video file bigger than this")
+    ap.add_argument("--videos-720p", action="store_true",
+                    help="also fetch the 720p videos (~0.5 GB, the ones the labels refer to); never the 4K copies")
     a = ap.parse_args()
 
     f = HTTPRangeFile(URL)
@@ -113,6 +118,22 @@ def main() -> None:
             continue  # already downloaded
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(z.read(i))
+    if a.videos_720p:
+        import shutil
+        small = [i for i in videos if "_large" not in i.filename]
+        for n, i in enumerate(small, 1):
+            dest = (a.out / i.filename).resolve()
+            if a.out.resolve() not in dest.parents:
+                print(f"  skipped (unsafe path): {i.filename}")
+                continue
+            if dest.exists() and dest.stat().st_size == i.file_size:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            part = dest.with_suffix(".part")
+            with z.open(i) as src, open(part, "wb") as out:
+                shutil.copyfileobj(src, out, 1 << 20)
+            part.rename(dest)
+            print(f"  video {n}/{len(small)}: {i.filename} ({i.file_size / 1e6:.0f} MB)", flush=True)
     print(f"downloaded {f.fetched / 1e6:.1f} MB in total into {a.out}")
 
 

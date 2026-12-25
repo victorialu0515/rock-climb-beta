@@ -36,7 +36,7 @@ def main():
     for s in server.list_examples():
         out["holds"][s["wall"]] = detect_holds(server._example_image(s["wall"]))
         for c in s["climbers"]:
-            out["pose"][c] = estimate_pose(server._example_image(c), model="w48")
+            out["pose"][c] = estimate_pose(server._example_image(c), model="w48", max_people=3)
         print("done", s["id"], flush=True)
     path = server.EXAMPLES_DIR / "results.json"
     path.write_text(json.dumps(out, separators=(",", ":")))
