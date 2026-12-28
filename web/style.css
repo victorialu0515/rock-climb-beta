@@ -122,6 +122,7 @@ a { color: inherit; }
 .eyebrow { margin: 0 0 10px; font-size: 12px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--accent-text); line-height: 1.5; }
 .headline { font-size: 22px; font-weight: 700; color: var(--muted); margin: 0 0 6px; }
 .eyebrow.quiet { color: var(--muted); }
+.eyebrow:empty { display: none; }
 .likely { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .likely li { outline-offset: 2px; }
 .likely li { display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 4px 10px; padding: 10px 12px; border-radius: 12px; background: var(--bg); cursor: pointer; transition: background .15s; }
@@ -138,6 +139,9 @@ a { color: inherit; }
 .fine:empty { display: none; }
 .foot a { color: inherit; }
 .answer.empty #pctnote { display: none; }
+.answer:not(.moves) :is(#likely, #pctnote, .movesonly) { display: none; }
+.limbs.static li { cursor: default; }
+.limbs.static li:hover { background: var(--bg); }
 .detail { font-size: 15px; color: var(--muted); margin: 8px 0 16px; }
 .limbs { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .limbs li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 9px 12px; border-radius: 11px; background: var(--bg); cursor: pointer; transition: background .15s; outline-offset: 2px; }
@@ -148,6 +152,7 @@ a { color: inherit; }
 .detail:empty { display: none; }
 .answer hr { border: 0; border-top: 1px solid var(--line); margin: 22px 0 16px; }
 .route[hidden], .answer hr:has(+ .route[hidden]) { display: none; }
+.answer.on-climber hr { display: none; }
 .route { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 .sw { width: 22px; height: 22px; border-radius: 7px; flex: none; border: 2px solid rgba(0,0,0,.12); }
 

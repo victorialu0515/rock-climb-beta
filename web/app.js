@@ -316,7 +316,7 @@ function render() {
 function setTabs() {
   document.querySelectorAll(".tabs button").forEach(b =>
     b.setAttribute("aria-selected", String(b.dataset.view === state.view)));
-  $("#route").hidden = state.view === "holds";   // the route is the climber's, so it shows from step 2 on
+  $("#route").hidden = state.view !== "climber";   // the route is named once, on the climber step
   // The empty wall has no moments to step through; the strip keeps its space so the photo doesn't jump.
   $("#climbers").classList.toggle("idle", state.view === "holds");
 }
@@ -352,8 +352,21 @@ function drawHoldsView(svg, u) {
   }
 }
 
+/** The climber, with the holds their hands and feet are on highlighted in the hold's own colour. */
 function drawClimberView(svg, u) {
-  for (const p of state.pose.people) drawSkeleton(svg, p, u);
+  const { holds, pose, rec } = state;
+  if (holds && rec?.current && !rec.off_route) {
+    const sx = pose.image_width / holds.image_width, sy = pose.image_height / holds.image_height;
+    const byId = Object.fromEntries(holds.rocks.map(r => [r.id, r]));
+    for (const id of new Set(LIMB_ORDER.map(l => rec.current[l]))) {
+      const r = byId[id];
+      if (!r) continue;
+      const col = vivid(r.colour);
+      holdShape(svg, r, { fill: "none", stroke: "rgba(0,0,0,.55)", "stroke-width": 6 * u }, sx, sy);
+      holdShape(svg, r, { fill: col, "fill-opacity": 0.3, stroke: col, "stroke-width": 3.2 * u }, sx, sy);
+    }
+  }
+  for (const p of pose.people) drawSkeleton(svg, p, u);
 }
 
 const LIMB_ORDER = ["left_hand", "right_hand", "left_foot", "right_foot"];
@@ -442,6 +455,10 @@ function renderAnswer(error) {
   const box = $("#answer"), { rec, holds, pose } = state;
   const set = (id, v) => { $(id).textContent = v; };
   box.classList.remove("empty");
+  box.classList.toggle("moves", state.view === "move");
+  box.classList.toggle("on-climber", state.view === "climber");
+  $("#limbs").classList.toggle("static", state.view !== "move");
+  set("#eyebrow", { holds: "Routes found", climber: "", move: "Likely next moves" }[state.view]);
   $("#detail").textContent = "";
   $("#limbs").innerHTML = "";
   $("#likely").innerHTML = "";
@@ -452,11 +469,24 @@ function renderAnswer(error) {
   };
 
   if (error) return empty("Something went wrong", error);
-  if (!holds || !pose) {   // loading: placeholder rows shaped like the answer
+  const row = (dot, dotText, name, where) => {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="dot" style="background:${dot}" aria-hidden="true">${dotText}</span>${name}<span class="where">${where}</span>`;
+    return $("#limbs").appendChild(li);
+  };
+  const skeletons = list => {   // loading: placeholder rows shaped like the answer
     box.classList.add("empty");
-    for (let i = 0; i < 3; i++) $("#likely").appendChild(Object.assign(document.createElement("li"), { className: "skel" }));
+    for (let i = 0; i < 3; i++) list.appendChild(Object.assign(document.createElement("li"), { className: "skel" }));
+  };
+
+  if (state.view === "holds") {   // step 1: just the routes found on the wall
+    if (!holds) return skeletons($("#limbs"));
+    const tracks = [...holds.tracks].sort((a, b) => b.count - a.count);
+    if (!tracks.length) return empty("No holds found", "Try a clearer photo of the wall.");
+    for (const t of tracks) row(realColor(t.colour), "", `${t.name[0].toUpperCase() + t.name.slice(1)} route`, t.count === 1 ? "1 hold" : `${t.count} holds`);
     return;
   }
+  if (!holds || !pose) return skeletons(state.view === "move" ? $("#likely") : $("#limbs"));
   if (!pose.people.length) return empty("No climber found", "Pick a photo with someone on the wall.");
 
   const t = rec && trackOf(holds, rec.track);
@@ -467,6 +497,7 @@ function renderAnswer(error) {
   if (rec?.off_route) {
     return empty("Can't place the climber", rec.message + " Try another photo.");
   }
+  if (state.view === "climber") return;   // step 2: the photo shows it; the panel just names the route
   if (!rec?.options) return empty("No options found", rec?.message || "");
 
   const all = new Set(Object.values(rec.options).flat());
@@ -530,7 +561,7 @@ function makeButton(li) {
 /* ------------------------------------------------------------------- wire */
 
 document.querySelectorAll(".tabs button").forEach(b => {
-  b.onclick = () => { state.view = b.dataset.view; renderStage(); };
+  b.onclick = () => { state.view = b.dataset.view; render(); };
 });
 $("#ownToggle").onclick = () => toggleOwn();
 $("#ownClimber").onchange = useOwnPhotos;
