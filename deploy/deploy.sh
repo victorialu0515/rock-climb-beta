@@ -30,7 +30,7 @@ fi
 
 # The page: index.html at the root, web/ under /static, example photos under /examples.
 aws s3 cp web/index.html s3://$BUCKET/index.html --cache-control no-cache --only-show-errors
-aws s3 sync web/ s3://$BUCKET/static/ --exclude index.html --delete --cache-control no-cache --only-show-errors
+aws s3 sync web/ s3://$BUCKET/static/ --exclude index.html --exclude game/mascot-options.html --delete --cache-control no-cache --only-show-errors
 aws s3 sync examples/ s3://$BUCKET/examples/ --exclude "*.json" --exclude ".*" --delete \
   --cache-control "public, max-age=86400" --only-show-errors
 aws cloudfront create-invalidation --distribution-id $DISTRIBUTION --paths "/*" \
