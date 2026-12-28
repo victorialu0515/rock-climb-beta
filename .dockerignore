@@ -12,3 +12,4 @@ data
 runs
 training
 models/hrnet_coco_w32_256x192.onnx
+web/game/mascot-options.html
