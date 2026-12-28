@@ -41,7 +41,6 @@ WEB_DIR = ROOT / "web"
 # Display names + blurbs for the example sets (folder name -> info).
 EXAMPLE_INFO = {
     "willtopia-volume": ("Willtopia wall", "Vertical wall with a big yellow volume"),
-    "yellow-slab": ("Yellow slab", "Grey slab with a yellow route"),
     "blue-triangles-front": ("Blue triangles (front)", "Steep wall with blue triangle volumes"),
     "blue-triangles-side": ("Blue triangles (side)", "Same wall, second climb and angle"),
     "autobelay": ("Auto-belay", "Tall auto-belay lane"),
@@ -116,6 +115,18 @@ async def _load_image(file: UploadFile | None, example: str | None) -> tuple[np.
 # API
 # --------------------------------------------------------------------------
 
+@lru_cache(maxsize=None)
+def _file_tag(path: str, size: int, mtime: float) -> str:
+    """Short content hash, so a changed example photo gets a new URL and browsers don't show a stale copy."""
+    import hashlib
+    return hashlib.md5(Path(path).read_bytes()).hexdigest()[:8]
+
+
+def _tag(p: Path) -> str:
+    st = p.stat()
+    return _file_tag(str(p), st.st_size, st.st_mtime)
+
+
 @app.get("/api/examples")
 def list_examples():
     sets = []
@@ -131,6 +142,7 @@ def list_examples():
             "blurb": blurb,
             "wall": f"{d.name}/wall.jpg",
             "climbers": [f"{d.name}/{c.name}" for c in climbers],
+            "tags": {f"{d.name}/{p.name}": _tag(p) for p in [wall, *climbers]},
         })
     order = list(EXAMPLE_INFO)
     sets.sort(key=lambda s: order.index(s["id"]) if s["id"] in order else 99)

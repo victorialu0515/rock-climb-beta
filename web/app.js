@@ -15,24 +15,21 @@ const SIDE_COL = { l: "#ff8a3d", r: "#3dc5ff", c: "#ffffff" };
 const LIMB_SHORT = { left_hand: "LH", right_hand: "RH", left_foot: "LF", right_foot: "RF" };
 const ACCENT = "#ff5a1f";
 
+// Under the photo only when something needs saying; the overlays explain themselves.
 const CAPTIONS = {
-  holds: h => `${h.rocks.length} holds found on the empty wall and grouped into ${h.tracks.length} colours. ` +
-    "Tap one to pick your route.",
-  climber: p => p.people.length
-    ? `Climber found with ${p.people[0].visible} of 17 joints visible. Orange is their left side, blue their right.`
-    : "No climber found in this photo.",
-  move: () => "Badges show where each hand and foot is now (orange = left, blue = right). " +
-    "Numbered arrows are the most likely next moves; dashed holds are everything in reach.",
+  holds: () => "",
+  climber: p => (p.people.length ? "" : "No climber found in this photo."),
+  move: () => "",
 };
 
 const state = {
   sets: [], set: null,
   wall: null, climber: null,   // {example} or {file, url}
   holds: null, pose: null, rec: null,
-  route: null,                 // null = picked automatically
-  view: "move",
-  focus: null,                 // limb hovered in the options list
-  focusMove: null,             // index of a hovered likely move
+  view: "move",                // the preloaded example opens on its answer
+  focus: null,                 // limb whose options are shown on the photo
+  focusMove: null,             // index of a hovered likely move (preview)
+  pickedMove: 0,               // index of the likely move shown on the photo (#1 by default)
   token: 0,
 };
 
@@ -69,7 +66,9 @@ const realColor = rgb => `rgb(${rgb.map(v => Math.round(v)).join(",")})`;
 
 const trackOf = (holds, t) => holds?.tracks.find(x => x.track === t);
 const unit = (w, h) => Math.max(w, h) / 900;   // about one screen pixel at normal size
-const srcUrl = s => (s.file ? s.url : `/examples/${s.example}`);
+const tags = {};   // example path -> content hash, so changed photos are never shown from the browser cache
+const exampleUrl = path => `/examples/${path}${tags[path] ? `?v=${tags[path]}` : ""}`;
+const srcUrl = s => (s.file ? s.url : exampleUrl(s.example));
 
 function holdShape(parent, r, attrs, sx = 1, sy = 1) {
   if (r.outline && r.outline.length >= 3) {
@@ -153,6 +152,7 @@ async function postImage(url, src, extra = {}) {
 
 async function loadSets() {
   state.sets = await (await fetch("/api/examples")).json();
+  for (const s of state.sets) Object.assign(tags, s.tags || {});
   const box = $("#sets");
   box.innerHTML = "";
   for (const s of state.sets) {
@@ -160,30 +160,36 @@ async function loadSets() {
     b.className = "set";
     b.dataset.id = s.id;
     b.title = s.blurb;
-    b.innerHTML = `<span class="pic"><img src="/examples/${s.climbers[0]}" alt=""></span><span class="name">${s.name}</span>`;
-    b.onclick = () => chooseSet(s.id);
+    b.innerHTML = `<span class="pic"><img src="${exampleUrl(s.climbers[0])}" alt=""></span><span class="name">${s.name}</span>`;
+    b.onclick = () => { state.view = "holds"; chooseSet(s.id); };   // a new example starts at step 1
     box.appendChild(b);
   }
-  const up = document.createElement("button");
-  up.className = "set upload";
-  up.dataset.id = "own";
-  up.innerHTML = `<span class="pic">+</span><span class="name">Your photos</span>`;
-  up.onclick = () => { $("#own").hidden = !$("#own").hidden; warmUp(); };
-  box.appendChild(up);
   if (state.sets.length) chooseSet(state.sets[0].id);
 }
 
+/** Open or close the upload panel. While it's open, the example's results are dimmed. */
+function toggleOwn(open = $("#own").hidden) {
+  $("#own").hidden = !open;
+  $("#ownToggle").setAttribute("aria-expanded", String(open));
+  const showingOwn = !state.set && state.climber?.file;
+  $("#card").classList.toggle("waiting", open && !showingOwn);
+  if (open) { warmUp(); $("#ownWall").focus({ preventScroll: true }); }
+  else if (!showingOwn && !state.set && state.sets.length) chooseSet(state.sets[0].id);
+}
+
 function markActive(id) {
-  document.querySelectorAll(".set").forEach(b => b.classList.toggle("active", b.dataset.id === id));
+  document.querySelectorAll(".set").forEach(b => {
+    b.classList.toggle("active", b.dataset.id === id);
+    b.setAttribute("aria-pressed", String(b.dataset.id === id));
+  });
 }
 
 function chooseSet(id) {
   state.set = state.sets.find(s => s.id === id);
   markActive(id);
-  $("#own").hidden = true;
+  toggleOwn(false);
   state.wall = { example: state.set.wall };
   state.climber = { example: state.set.climbers[0] };
-  state.route = null;
   renderClimbers();
   run();
 }
@@ -193,21 +199,16 @@ function renderClimbers() {
   box.innerHTML = "";
   const list = state.set?.climbers || [];
   if (list.length < 2) return;
-  box.append("Through the climb");
   list.forEach((c, i) => {
     const b = document.createElement("button");
     b.className = state.climber?.example === c ? "active" : "";
     b.title = `Moment ${i + 1} of ${list.length}`;
-    b.innerHTML = `<img src="/examples/${c}" alt=""><span class="n">${i + 1}</span>`;
+    b.setAttribute("aria-label", b.title);
+    b.setAttribute("aria-pressed", String(state.climber?.example === c));
+    b.innerHTML = `<img src="${exampleUrl(c)}" alt=""><span class="n" aria-hidden="true">${i + 1}</span>`;
     b.onclick = () => showMoment(i);
     box.appendChild(b);
   });
-  const at = list.indexOf(state.climber?.example);
-  const next = document.createElement("button");
-  next.className = "step";
-  next.textContent = at < list.length - 1 ? "Next moment →" : "↺ Start";
-  next.onclick = () => showMoment((at + 1) % list.length);
-  box.appendChild(next);
 }
 
 /** Jump to the i-th photo of the current climb (holds stay, pose and moves rerun). */
@@ -220,21 +221,31 @@ function showMoment(i) {
 }
 
 document.addEventListener("keydown", e => {
-  if (e.target.closest?.("input, textarea") || !state.set) return;
+  if (e.target.closest?.("input, textarea, .tabs") || !state.set || $("#tool").hidden) return;
   const at = state.set.climbers.indexOf(state.climber?.example);
   if (e.key === "ArrowRight") showMoment(at + 1);
   if (e.key === "ArrowLeft") showMoment(at - 1);
 });
 
 function useOwnPhotos() {
+  for (const [input, drop] of [["#ownWall", "#dropWall"], ["#ownClimber", "#dropClimber"]]) {
+    const f = $(input).files[0], d = $(drop), t = $(".thumb", d);
+    d.classList.toggle("has", !!f);
+    t.hidden = !f;
+    if (f && t.dataset.name !== f.name + f.size) {
+      t.src = URL.createObjectURL(f); t.dataset.name = f.name + f.size;
+      $(".pick", d).textContent = "Change photo";
+    }
+  }
   const c = $("#ownClimber").files[0];
-  if (!c) return;
+  if (!c) return;   // wait for the climber photo; the empty wall alone has nothing to rank
   const w = $("#ownWall").files[0];
   state.set = null;
+  state.view = "move";
   markActive("own");
+  $("#card").classList.remove("waiting");
   state.climber = { file: c, url: URL.createObjectURL(c) };
   state.wall = w ? { file: w, url: URL.createObjectURL(w) } : state.climber;
-  state.route = null;
   renderClimbers();
   run();
 }
@@ -245,7 +256,7 @@ async function run({ keepHolds = false } = {}) {
   const my = ++state.token;
   if (!keepHolds) state.holds = null;
   state.pose = null; state.rec = null;
-  busy(true, "Reading the wall…");
+  busy(true, keepHolds ? "Finding the climber…" : "Finding the holds…");
   renderStage();
   $("#caption").textContent = "";
   renderAnswer();
@@ -274,7 +285,7 @@ async function nextMove(my = ++state.token) {
   if (!holds || !person) { state.rec = null; render(); return; }
   const r = await fetch("/api/next-move", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ holds, people: pose.people.map(p => p.poses), track: state.route, top_k: 3,
+    body: JSON.stringify({ holds, people: pose.people.map(p => p.poses), track: null, top_k: 3,
       pose_size: [pose.image_width, pose.image_height] }),
   });
   const rec = await r.json();
@@ -286,14 +297,8 @@ async function nextMove(my = ++state.token) {
     state.pose = { ...pose, people: ppl };
     rec.person = 0;
   }
-  state.rec = rec;
+  state.rec = rec; state.pickedMove = 0; state.focusMove = null;
   render();
-}
-
-function pickRoute(track) {
-  state.route = track;
-  state.view = "move";
-  nextMove().catch(e => renderAnswer(e.message));
 }
 
 function busy(on, text) {
@@ -311,6 +316,9 @@ function render() {
 function setTabs() {
   document.querySelectorAll(".tabs button").forEach(b =>
     b.setAttribute("aria-selected", String(b.dataset.view === state.view)));
+  $("#route").hidden = state.view === "holds";   // the route is the climber's, so it shows from step 2 on
+  // The empty wall has no moments to step through; the strip keeps its space so the photo doesn't jump.
+  $("#climbers").classList.toggle("idle", state.view === "holds");
 }
 
 function renderStage() {
@@ -321,6 +329,7 @@ function renderStage() {
   const dims = showWall ? holds : pose;
   const img = $("#stage img"), svg = $("#stage svg");
   if (img.getAttribute("src") !== srcUrl(src)) img.src = srcUrl(src);
+  img.alt = showWall ? "The empty wall" : "The climber on the wall";
   svg.innerHTML = "";
   if (!dims) return;
   const W = dims.image_width, H = dims.image_height, u = unit(W, H);
@@ -329,18 +338,17 @@ function renderStage() {
   else if (view === "climber") drawClimberView(svg, u);
   else drawMoveView(svg, W, H, u);
   $("#caption").textContent = CAPTIONS[view](view === "climber" ? pose : holds);
+  svg.setAttribute("aria-label", $("#caption").textContent);
 }
 
+/** Every hold found on the empty wall, each in its route's colour (all routes, not just the climber's). */
 function drawHoldsView(svg, u) {
-  const { holds, rec } = state;
-  const active = rec?.track;
+  const { holds } = state;
   for (const r of holds.rocks) {
     const col = vivid(trackOf(holds, r.track).colour);
-    const on = active === undefined || r.track === active;
-    const g = el("g", { class: "hold", opacity: on ? 1 : 0.35 }, svg);
+    const g = el("g", { class: "hold" }, svg);
     holdShape(g, r, { fill: "none", stroke: "rgba(0,0,0,.55)", "stroke-width": 5 * u });
-    holdShape(g, r, { fill: col, "fill-opacity": on ? 0.2 : 0.05, stroke: col, "stroke-width": 2.6 * u });
-    g.onclick = () => pickRoute(r.track);
+    holdShape(g, r, { fill: col, "fill-opacity": 0.2, stroke: col, "stroke-width": 2.6 * u });
   }
 }
 
@@ -372,7 +380,6 @@ function drawMoveView(svg, W, H, u) {
       holdShape(g, r, { fill: "#fff", "fill-opacity": 0.01, stroke: "#fff", "stroke-opacity": 0.22,
         "stroke-width": 1.2 * u }, sx, sy);
     }
-    g.onclick = () => pickRoute(r.track);
   }
   for (const p of pose.people) drawSkeleton(svg, p, u, 0.55);
   if (!rec || rec.off_route) return;
@@ -392,25 +399,12 @@ function drawMoveView(svg, W, H, u) {
         "stroke-dasharray": `${7 * u} ${4 * u}` }, sx, sy);
     }
   } else {
-    // everything in reach, faintly
-    const reach = new Set(Object.values(opts).flat());
-    for (const id of reach) {
-      if (byId[id]) holdShape(layer, byId[id], { fill: "none", stroke: "#fff", "stroke-opacity": 0.7,
-        "stroke-width": 2 * u, "stroke-dasharray": `${6 * u} ${4 * u}` }, sx, sy);
-    }
-    // likely moves: #1 bold, #2-3 thin and numbered (or only the hovered one)
-    const likely = (rec.likely || []).map((m, i) => ({ ...m, i }))
-      .filter(m => state.focusMove === null || m.i === state.focusMove).reverse();
-    for (const m of likely) {
-      if (!byId[m.from] || !byId[m.to]) continue;
+    // just one move: the hovered one, else the picked one (#1 by default)
+    const m = (rec.likely || [])[state.focusMove ?? state.pickedMove];
+    if (m && byId[m.from] && byId[m.to]) {
       const [x1, y1] = ctr(m.from), [x2, y2] = ctr(m.to);
-      const top = m.i === 0 || state.focusMove === m.i;
-      const c = top ? ACCENT : "#fff";
-      holdShape(layer, byId[m.to], { fill: c, "fill-opacity": top ? 0.35 : 0.15, stroke: c,
-        "stroke-width": (top ? 4 : 2.5) * u }, sx, sy);
-      arrow(layer, x1, y1, x2, y2, { color: c, width: (top ? 6 : 2.5) * u, head: (top ? 24 : 14) * u, u });
-      badge(layer, x2 + byId[m.to].bbox[2] * sx / 2 + 6 * u, y2 - byId[m.to].bbox[3] * sy / 2, String(m.i + 1), u,
-        { r: 11, fill: top ? ACCENT : "#fff", color: top ? "#fff" : "#111" });
+      holdShape(layer, byId[m.to], { fill: ACCENT, "fill-opacity": 0.35, stroke: ACCENT, "stroke-width": 4 * u }, sx, sy);
+      arrow(layer, x1, y1, x2, y2, { color: ACCENT, width: 6 * u, head: 24 * u, u });
     }
   }
   // where each hand and foot is now
@@ -448,65 +442,69 @@ function renderAnswer(error) {
   const box = $("#answer"), { rec, holds, pose } = state;
   const set = (id, v) => { $(id).textContent = v; };
   box.classList.remove("empty");
+  $("#detail").textContent = "";
   $("#limbs").innerHTML = "";
   $("#likely").innerHTML = "";
-  set("#accuracy", "");
   $("#route").innerHTML = "";
-  const empty = (title, detail) => { box.classList.add("empty"); set("#headline", title); set("#detail", detail || ""); };
+  $("#headline").hidden = true;
+  const empty = (title, detail) => {
+    box.classList.add("empty"); set("#headline", title); $("#headline").hidden = false; set("#detail", detail || "");
+  };
 
   if (error) return empty("Something went wrong", error);
-  if (!holds || !pose) return empty("Working on it…");
+  if (!holds || !pose) {   // loading: placeholder rows shaped like the answer
+    box.classList.add("empty");
+    for (let i = 0; i < 3; i++) $("#likely").appendChild(Object.assign(document.createElement("li"), { className: "skel" }));
+    return;
+  }
   if (!pose.people.length) return empty("No climber found", "Pick a photo with someone on the wall.");
 
   const t = rec && trackOf(holds, rec.track);
   if (t) {
     $("#route").innerHTML = `<span class="sw" style="background:${realColor(t.colour)}"></span>
-      <span>${t.name[0].toUpperCase() + t.name.slice(1)} route
-      <small>${rec.track_auto ? "Picked from where the hands and feet are" : "You picked this route"}</small></span>`;
+      <span>${t.name[0].toUpperCase() + t.name.slice(1)} route</span>`;
   }
   if (rec?.off_route) {
-    return empty(rec.track_auto ? "Can't place the climber" : "Not on this route",
-      rec.message + (rec.track_auto ? " Try another photo." : " Tap a hold they're on."));
+    return empty("Can't place the climber", rec.message + " Try another photo.");
   }
   if (!rec?.options) return empty("No options found", rec?.message || "");
 
   const all = new Set(Object.values(rec.options).flat());
   const likely = rec.likely || [];
+  if (state.pickedMove >= likely.length) state.pickedMove = 0;
   if (likely.length) {
-    const top = likely[0];
-    set("#headline", `${top.label} ${moveWords(top, holds)[0]}`);
     likely.forEach((m, i) => {
       const [glyph, words] = moveWords(m, holds);
       const li = document.createElement("li");
       li.innerHTML = `<span class="rk">${i + 1}</span>
-        <span class="what">${m.label} ${glyph}<small>${words}</small></span>
+        <span class="what">${m.label} ${glyph}</span>
         <span class="pct">${Math.round(m.p * 100)}%</span>
-        <span class="bar"><i style="width:${Math.max(3, m.p * 100).toFixed(0)}%"></i></span>`;
-      const show = on => {
+        <span class="bar" aria-hidden="true"><i style="width:${Math.max(3, m.p * 100).toFixed(0)}%"></i></span>`;
+      li.setAttribute("aria-label", `${i + 1}: ${m.label} ${words}, ${Math.round(m.p * 100)}%`);
+      li.classList.toggle("on", i === state.pickedMove);
+      makeButton(li);
+      const show = on => {   // hover previews a move on the photo
         state.focusMove = on ? i : null; state.focus = null;
         if (on) state.view = "move";
-        document.querySelectorAll("#likely li").forEach(x => x.classList.toggle("on", on && x === li));
         renderStage();
       };
       li.onmouseenter = () => show(true);
       li.onmouseleave = () => show(false);
-      li.onclick = () => show(state.focusMove !== i);
+      li.onclick = () => {   // click (or tap) picks it
+        state.pickedMove = i; state.focusMove = null; state.focus = null; state.view = "move";
+        document.querySelectorAll("#likely li").forEach(x => x.classList.toggle("on", x === li));
+        renderStage();
+      };
       $("#likely").appendChild(li);
     });
-    const mt = rec.likely_metrics;
-    if (mt) set("#accuracy", `Tested on climbs it never saw, the real move was in its top 3 ` +
-      `${Math.round(mt.climber.top3 * 100)}% of the time for a new climber and ` +
-      `${Math.round(mt.route.top3 * 100)}% on a new route.`);
   } else {
-    set("#headline", all.size ? "No ranking available" : "Nothing in reach");
+    empty(all.size ? "No ranking available" : "Nothing in reach");
   }
-  set("#detail", all.size ? `${all.size} holds on the route are within reach. Hover or tap a hand or foot to see its options.`
-    : "Nothing on this route is within reach from here.");
   for (const limb of LIMB_ORDER) {
     const n = (rec.options[limb] || []).length;
     const li = document.createElement("li");
     li.className = n ? "" : "none";
-    li.innerHTML = `<span class="dot" style="background:${limbColour(limb)}"></span>${LIMB_NAME[limb]}
+    li.innerHTML = `<span class="dot" style="background:${limbColour(limb)}" aria-hidden="true">${LIMB_SHORT[limb]}</span>${LIMB_NAME[limb]}
       <span class="where">${n === 1 ? "1 option" : `${n} options`}</span>`;
     const show = on => {
       state.focus = on ? limb : null;
@@ -517,8 +515,16 @@ function renderAnswer(error) {
     li.onmouseenter = () => show(true);
     li.onmouseleave = () => show(false);
     li.onclick = () => show(state.focus !== limb);   // tap on phones
+    makeButton(li);
     $("#limbs").appendChild(li);
   }
+}
+
+/** Let a list row work like a button from the keyboard. */
+function makeButton(li) {
+  li.tabIndex = 0;
+  li.setAttribute("role", "button");
+  li.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); li.onclick(); } };
 }
 
 /* ------------------------------------------------------------------- wire */
@@ -526,6 +532,18 @@ function renderAnswer(error) {
 document.querySelectorAll(".tabs button").forEach(b => {
   b.onclick = () => { state.view = b.dataset.view; renderStage(); };
 });
+$("#ownToggle").onclick = () => toggleOwn();
 $("#ownClimber").onchange = useOwnPhotos;
 $("#ownWall").onchange = useOwnPhotos;
+for (const d of [$("#dropWall"), $("#dropClimber")]) {
+  if (matchMedia("(hover: none)").matches) $(".pick", d).textContent = "Choose a photo";   // no dragging on phones
+  d.ondragover = e => { e.preventDefault(); d.classList.add("over"); };
+  d.ondragleave = () => d.classList.remove("over");
+  d.ondrop = e => {
+    e.preventDefault(); d.classList.remove("over");
+    if (!e.dataTransfer.files.length) return;
+    $("input", d).files = e.dataTransfer.files;
+    useOwnPhotos();
+  };
+}
 loadSets();

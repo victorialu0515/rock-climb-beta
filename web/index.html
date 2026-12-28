@@ -10,56 +10,77 @@
 
 <header class="top wrap">
   <div class="brand">Rock Climb Beta</div>
-  <p class="pitch">Photo of a climber on the wall in, <b>likely next moves</b> out.</p>
+  <p class="pitch">See a climber's <b>likely next moves</b> from a photo.</p>
+  <a class="play" id="modeBtn" href="#dyno">
+    <svg class="play-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>
+    <span class="play-text">Play the dyno game</span>
+  </a>
 </header>
 
-<main class="wrap">
-  <div class="sets" id="sets" aria-label="Example walls"></div>
+<section class="wrap dyno" id="dyno" hidden aria-label="Dyno game"></section>
 
-  <div class="own" id="own" hidden>
-    <label class="file">
-      <span>Climber photo</span>
-      <input type="file" accept="image/*" id="ownClimber">
-    </label>
-    <label class="file">
-      <span>Empty wall photo <em>optional</em></span>
-      <input type="file" accept="image/*" id="ownWall">
-    </label>
-    <p>Shoot both from the same spot. Without the empty wall, holds are found in the climber photo,
-      so holds hidden behind the climber are missed.</p>
+<main class="wrap" id="tool">
+  <div class="pickrow">
+    <div class="sets" id="sets" role="group" aria-label="Example climbs"></div>
+    <button class="cta" id="ownToggle" aria-expanded="false" aria-controls="own">
+      <span aria-hidden="true">+</span> Use your photos</button>
   </div>
 
-  <section class="card">
+  <section class="own" id="own" hidden aria-labelledby="ownTitle">
+    <div class="own-intro">
+      <h2 id="ownTitle">Two photos, same spot</h2>
+      <p>Stand in one place and don't move the phone. Take the wall empty first, then with the
+        climber on it. The empty wall shows holds the climber's body would hide.</p>
+      <p class="fine-print">JPG or PNG (iPhone photos work in Safari). Photos are only used to work out
+        the moves and aren't stored.</p>
+    </div>
+    <label class="drop" id="dropWall">
+      <input type="file" accept="image/*" id="ownWall">
+      <img class="thumb" alt="" hidden>
+      <span class="num">1</span>
+      <b>Empty wall</b>
+      <span class="hint">Before anyone climbs</span>
+      <span class="pick">Choose or drop a photo</span>
+    </label>
+    <label class="drop" id="dropClimber">
+      <input type="file" accept="image/*" id="ownClimber">
+      <img class="thumb" alt="" hidden>
+      <span class="num">2</span>
+      <b>With the climber</b>
+      <span class="hint">Same spot, same angle</span>
+      <span class="pick">Choose or drop a photo</span>
+    </label>
+  </section>
+
+  <section class="card" id="card" aria-label="Results">
     <div class="stage-col">
       <div class="stagebar">
-        <nav class="tabs" role="tablist">
+        <nav class="tabs" role="tablist" aria-label="Steps">
           <button role="tab" data-view="holds"><span>1</span> Holds</button>
           <button role="tab" data-view="climber"><span>2</span> Climber</button>
           <button role="tab" data-view="move"><span>3</span> Next move</button>
         </nav>
-        <div class="climbers" id="climbers"></div>
       </div>
       <figure class="stage" id="stage">
-        <div class="frame"><img alt=""><svg></svg></div>
-        <div class="busy" id="busy">Reading the wall…</div>
+        <div class="frame"><img alt=""><svg role="img"></svg></div>
+        <div class="busy" id="busy" role="status">Finding the holds…</div>
       </figure>
+      <div class="climbers" id="climbers" role="group" aria-label="Moments in the climb"></div>
       <div class="below">
         <p class="caption" id="caption"></p>
       </div>
     </div>
 
     <aside class="answer" id="answer">
-      <p class="eyebrow">Likely next moves</p>
-      <h2 id="headline">…</h2>
-      <ol class="likely" id="likely"></ol>
-      <p class="fine" id="accuracy"></p>
-      <hr>
-      <p class="eyebrow quiet">Everything in reach</p>
+      <h2 class="eyebrow">Likely next moves</h2>
+      <p class="headline" id="headline" hidden></p>
+      <ol class="likely" id="likely" aria-live="polite"></ol>
+      <p class="fine" id="pctnote">Each % is how likely that move is compared with the others.</p>
       <p class="detail" id="detail"></p>
-      <ul class="limbs" id="limbs"></ul>
+      <hr>
+      <ul class="limbs" id="limbs" aria-label="Options for each hand and foot"></ul>
       <hr>
       <div class="route" id="route"></div>
-      <p class="tap">Climbing a different colour? Tap one of its holds on the photo.</p>
     </aside>
   </section>
 
@@ -80,17 +101,38 @@
       <span class="n">3</span>
       <h3>Rank the next move</h3>
       <p>Each hand and foot is matched to the hold it's on, then a model trained on 796 real moves
-        by 10 climbers ranks every possible move on the route.</p>
+        by 10 climbers (<a href="https://zenodo.org/records/15196867">The Way Up</a>, CC BY 4.0) ranks every
+        possible move on the route.</p>
     </div>
   </section>
 </main>
 
-<footer class="wrap foot">
-  Photos are analysed when you send them and aren't stored. Move model trained on <a href="https://zenodo.org/records/15196867">The Way Up</a>
-  (Maschek &amp; Schedl, CVPR 2025 workshops, CC BY 4.0). Percentages are how the model splits its belief
-  between moves, and it has only seen two routes, so treat it as a strong hint, not a rule.
-</footer>
+<footer class="wrap foot">Photos aren't stored. Code on <a href="https://github.com/victorialu0515/rock-climb-beta">GitHub</a>.</footer>
 
 <script src="/static/app.js"></script>
+<script>
+  // Analyze <-> Dyno game via the header button. The game's files load the first time it opens (web/game.js mounts into #dyno).
+  (() => {
+    let loaded = false;
+    const show = () => {
+      const dyno = location.hash === "#dyno";
+      document.getElementById("tool").hidden = dyno;
+      document.getElementById("dyno").hidden = !dyno;
+      const btn = document.getElementById("modeBtn");
+      btn.classList.toggle("back", dyno);
+      btn.href = dyno ? "#" : "#dyno";
+      btn.querySelector(".play-text").textContent = dyno ? "Back to Analyze" : "Play the dyno game";
+      if (dyno && !loaded) {
+        loaded = true;
+        const css = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/static/game.css" });
+        document.head.appendChild(css);
+        document.body.appendChild(Object.assign(document.createElement("script"), { src: "/static/game.js" }));
+      }
+      window.dispatchEvent(new CustomEvent("modechange", { detail: dyno ? "dyno" : "tool" }));
+    };
+    addEventListener("hashchange", show);
+    show();
+  })();
+</script>
 </body>
 </html>

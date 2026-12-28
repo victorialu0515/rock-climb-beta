@@ -52,11 +52,14 @@ archive/          the previous version of this repo
 
 | Folder | Wall | Source |
 |---|---|---|
-| `willtopia-volume` | vertical wall with a big yellow volume | IMG_2264 (t=41 wall, t=19 / t=25 climber) |
-| `yellow-slab` | grey slab, yellow route | IMG_2268 (t=0 wall, t=5 / t=6 climber) |
-| `blue-triangles-front` | steep wall with blue triangle volumes | IMG_2270 (t=2 wall, t=10 climber) |
-| `blue-triangles-side` | same wall, second climb and angle | IMG_2271 (t=3 wall, t=9 climber) |
-| `autobelay` | tall auto-belay lane | `autobelay1 2.mov` (t=0 wall, t=108 and t=186.48 climber) |
+| `willtopia-volume` | vertical wall with a big yellow volume | IMG_2264 (t=41 wall; climber t=19.9, 21, 22.1) |
+| `blue-triangles-front` | steep wall with blue triangle volumes | IMG_2270 (t=2 wall; climber t=10.6, 13.4, 15, 16.4) |
+| `blue-triangles-side` | same wall, second climb and angle | IMG_2271 (t=3 wall; climber t=15.4, 18.75, 21.4, 23) |
+| `autobelay` | tall auto-belay lane | `autobelay1 2.mov` (t=0 wall; climber t=123.9, 128, 131.1, 134.25) |
+
+Each set's climber photos are consecutive moves: the app tracked which hold each hand and foot was on
+every 0.25 s, and one photo was taken each time a single hand or foot settled on a new hold, so each
+photo shows the move the previous one should have predicted.
 
 To add a set, make a folder in `examples/` with a `wall.jpg` and one or more `climber-1.jpg`,
 `climber-2.jpg`... shot from the same spot. It shows up on the page automatically. For a nicer name,
